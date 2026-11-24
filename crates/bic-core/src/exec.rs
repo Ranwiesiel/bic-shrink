@@ -221,6 +221,13 @@ fn compress<P: EncoderProbe>(
         }
         Err(SearchError::Probe(_)) => return Err(JobError::Other),
     };
+    // Announce encoding before the final work happens: WebP's method-6 encode
+    // is performed inside `take_encoded`, so emitting this afterwards would
+    // show the stage only once the bytes already exist.
+    on(Progress::Stage {
+        index,
+        stage: StageName::Encoding,
+    });
     // `converge` returns the size of the last *accepted* probe, but its final
     // call into the probe may have been a rejected (larger) candidate during
     // bisection or headroom recovery. Re-probe the exact accepted pair so the
@@ -232,10 +239,6 @@ fn compress<P: EncoderProbe>(
     let bytes = probe
         .take_encoded()
         .ok_or_else(|| anyhow::anyhow!("encoder produced no bytes for the accepted point"))?;
-    on(Progress::Stage {
-        index,
-        stage: StageName::Encoding,
-    });
     Ok((bytes, outcome.q, outcome.scale))
 }
 
@@ -346,8 +349,18 @@ fn process_file(
                 let pixels = decoded
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("PNG pixels are unavailable"))?;
-                let mut encoder = PngProbe::new(pixels, class, policy.s_floor);
-                compress(&mut encoder, opts.target, &cfg, index, on)?
+                // Controller ruling 26: PNG's lowest representable rung is the
+                // class floor, so `allow_lower` may lower quality (q_lo 25,
+                // palettes down to 16 colours) but never resolution. Feeding
+                // policy_lower's 0.15 to converge would probe a scale with no
+                // rung at all and fail every lower-tier PNG at step 0.
+                let scale_floor = policy_for(class).s_floor;
+                let png_cfg = SearchCfg {
+                    s_lo: scale_floor,
+                    ..cfg
+                };
+                let mut encoder = PngProbe::new(pixels, class, scale_floor);
+                compress(&mut encoder, opts.target, &png_cfg, index, on)?
             }
             Kind::Pdf => {
                 // Explicit M0 failure (controller ruling 24); Task 20 replaces
@@ -551,6 +564,35 @@ mod tests {
         let f = &rep.files[0];
         assert_eq!(f.status, Status::Ok);
         assert!(f.out_bytes.unwrap() <= 40_000);
+        let out = dir.path().join("screenshot-compressed.png");
+        assert_eq!(sniff(&std::fs::read(&out).unwrap()), Kind::Png);
+        assert!(f.params.scale.unwrap() >= 0.50 - 1e-6);
+    }
+
+    /// Regression for fix round 1: `allow_lower` lowers PNG quality (q_lo 25,
+    /// 16-colour palette rungs) but must not lower the resolution below the
+    /// class floor — the old adapter was handed s_lo=0.15, had no such rung,
+    /// and failed every lower-tier PNG at converge step 0.
+    #[test]
+    fn png_with_allow_lower_keeps_the_class_scale_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("screenshot.png");
+        std::fs::copy(fixture("screenshot.png"), &src).unwrap();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 20_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: true,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        let f = &rep.files[0];
+        assert_eq!(f.status, Status::Ok, "unexpected result: {f:?}");
+        assert!(f.reached);
+        assert!(f.out_bytes.unwrap() <= 20_000);
         let out = dir.path().join("screenshot-compressed.png");
         assert_eq!(sniff(&std::fs::read(&out).unwrap()), Kind::Png);
         assert!(f.params.scale.unwrap() >= 0.50 - 1e-6);
