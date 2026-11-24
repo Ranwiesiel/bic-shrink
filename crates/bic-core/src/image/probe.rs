@@ -86,11 +86,28 @@ mod tests {
     fn cmyk_jpeg_is_converted_to_rgb_not_misinterpreted() {
         let d = decode(include_bytes!("../../tests/fixtures/cmyk.jpg")).unwrap();
         let rgb = flatten_on_white(&d);
-        // Adobe CMYK JPEG of a mid-grey patch; a naive RGB read gives a strong cast.
+        // Adobe CMYK JPEG, K=64: correct RGB is 255-64 = 191. Neutrality alone
+        // would also pass a naive black or white read, so pin the luminance too.
         let (r, g, b) = (rgb.data[0], rgb.data[1], rgb.data[2]);
         assert!(
             r.abs_diff(g) < 12 && g.abs_diff(b) < 12,
             "expected neutral grey, got ({r},{g},{b})"
+        );
+        for &channel in &[r, g, b] {
+            assert!(
+                (185..=197).contains(&channel),
+                "expected ~191 grey, got ({r},{g},{b})"
+            );
+        }
+
+        // C=255, M=Y=K=0 must be cyan. A mapping that only inverts K and ignores
+        // C/M/Y would still produce grey on the patch above, but fails here.
+        let d = decode(include_bytes!("../../tests/fixtures/cmyk_cyan.jpg")).unwrap();
+        let rgb = flatten_on_white(&d);
+        let (r, g, b) = (rgb.data[0], rgb.data[1], rgb.data[2]);
+        assert!(
+            r < 12 && (243..=255).contains(&g) && (243..=255).contains(&b),
+            "expected cyan (0,255,255), got ({r},{g},{b})"
         );
     }
 
