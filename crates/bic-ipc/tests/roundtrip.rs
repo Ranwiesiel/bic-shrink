@@ -23,6 +23,7 @@ fn report_roundtrips_with_warnings() {
             warnings: vec![Warning::SignatureInvalidated] }] };
     let json = serde_json::to_string(&rep).unwrap();
     assert!(json.contains("\"signature_invalidated\""));
+    assert!(json.contains("\"policy\":\"document\""));
     assert_eq!(serde_json::from_str::<JobReport>(&json).unwrap().files.len(), 1);
 }
 
