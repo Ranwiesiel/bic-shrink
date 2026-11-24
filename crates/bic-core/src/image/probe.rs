@@ -1,6 +1,7 @@
 use crate::image::decode::{decode, flatten_on_white};
 use crate::image::jpeg::encode_jpeg;
 use crate::image::resize::resize_rgb;
+use crate::image::webp::encode_webp;
 use crate::policy::{Rgb8Image, Subsampling};
 use crate::probe::{sniff, Kind};
 use crate::search::SizeProbe;
@@ -37,8 +38,17 @@ impl ImageProbe {
     }
 
     /// Return the bytes produced by the last `size` call, clearing the cache.
+    ///
+    /// WebP probes at method 4 for a fast search, but the delivered image is
+    /// re-encoded at method 6. If that final encode fails, the probed bytes are
+    /// still valid WebP and are returned instead.
     pub fn take_encoded(&mut self) -> Option<Vec<u8>> {
-        self.last.take().map(|(_, _, bytes)| bytes)
+        let (q, scale, bytes) = self.last.take()?;
+        if self.kind != Kind::WebP {
+            return Some(bytes);
+        }
+        let scaled = resize_rgb(&self.pixels, scale);
+        Some(encode_webp(&scaled, q, 6).unwrap_or(bytes))
     }
 }
 
@@ -53,6 +63,9 @@ impl SizeProbe for ImageProbe {
         let scaled = resize_rgb(&self.pixels, scale);
         let bytes = match self.kind {
             Kind::Jpeg => encode_jpeg(&scaled, q, self.subsampling)?,
+            // Method 4 is fast enough for the many probes a convergence search
+            // performs; take_encoded re-encodes the winner at method 6.
+            Kind::WebP => encode_webp(&scaled, q, 4)?,
             other => anyhow::bail!("encoding for {other:?} is not implemented yet"),
         };
         let len = bytes.len();
