@@ -2,15 +2,15 @@
 //! vectors and fonts are left byte-for-byte untouched; only image streams
 //! (including their soft/stencil masks) change.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 
 use anyhow::Context as _;
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 use crate::image::{decode, encode_jpeg, flatten_on_white, resize_rgb, Decoded};
-use crate::pdf::analyse::PdfAnalysis;
+use crate::pdf::analyse::{flate_inline_data, inline_channels, PdfAnalysis};
 use crate::policy::{Rgb8Image, Subsampling};
 
 /// Hard ceiling on bytes inflated from one untrusted image stream. Normal tier
@@ -195,7 +195,259 @@ pub fn tier1(
         }
     }
 
+    rewrite_inline_images(doc, analysis, cfg, &mut stats)?;
+
     Ok(stats)
+}
+
+/// Replace every inventoried `BI … EI` span with a `q … cm /ImN Do Q` that
+/// paints a newly created image XObject over exactly the same rectangle.
+///
+/// The span's end came from the length implied by `/W`, `/H`, `/BPC` and `/CS`
+/// (or, for Flate data, from the exact zlib consumption), never from a raw scan
+/// for the bytes `EI`. That distinction is what keeps binary data intact.
+fn rewrite_inline_images(
+    doc: &mut Document,
+    analysis: &PdfAnalysis,
+    cfg: &Tier1Cfg,
+    stats: &mut Tier1Stats,
+) -> anyhow::Result<()> {
+    if let Some(reason) = &analysis.inline_error {
+        anyhow::bail!("{reason}");
+    }
+
+    let mut by_stream: HashMap<(u32, u16), Vec<&crate::pdf::analyse::ImageXObject>> =
+        HashMap::new();
+    for image in &analysis.images {
+        if image.filter == "inline" {
+            let inline = image
+                .inline
+                .as_ref()
+                .context("inline image has no stream span")?;
+            by_stream.entry(inline.stream_id).or_default().push(image);
+        }
+    }
+
+    for (stream_id, mut images) in by_stream {
+        let original = doc
+            .get_object(stream_id)
+            .with_context(|| format!("missing inline image stream {stream_id:?}"))?
+            .as_stream()
+            .with_context(|| format!("object {stream_id:?} is not a stream"))?
+            .content
+            .clone();
+        // Replace from the end so earlier byte offsets stay valid.
+        images.sort_by_key(|image| {
+            std::cmp::Reverse(image.inline.as_ref().map(|r| r.span_start).unwrap_or(0))
+        });
+        let mut patched = original.clone();
+        for image in images {
+            let inline = image.inline.as_ref().context("inline image has no span")?;
+            let data_filter = inline.data_filter.as_str();
+            let raw = match data_filter {
+                "" | "FlateDecode" | "Fl" => {
+                    let cs = match image.colorspace.as_str() {
+                        "Gray" => "DeviceGray",
+                        "RGB" => "DeviceRGB",
+                        "CMYK" => "DeviceCMYK",
+                        other => other,
+                    };
+                    let expected = (image.width as usize)
+                        .checked_mul(image.height as usize)
+                        .and_then(|pixels| pixels.checked_mul(inline_channels(cs.as_bytes())))
+                        .context("inline image sample count overflow")?;
+                    anyhow::ensure!(
+                        expected <= MAX_SAMPLE_BYTES,
+                        "inline image needs {expected} sample bytes, above the {MAX_SAMPLE_BYTES} byte limit"
+                    );
+                    if data_filter.is_empty() {
+                        original
+                            .get(inline.data_start..inline.data_end)
+                            .context("inline image data span is out of bounds")?
+                            .to_vec()
+                    } else {
+                        flate_inline_data(&original, inline.data_start, expected)
+                            .with_context(|| format!("decoding inline image at {stream_id:?}"))?
+                            .1
+                    }
+                }
+                other => anyhow::bail!("unsupported inline image filter {other}"),
+            };
+
+            let cs = match image.colorspace.as_str() {
+                "Gray" => "DeviceGray",
+                "RGB" => "DeviceRGB",
+                "CMYK" => "DeviceCMYK",
+                other => other,
+            };
+            let rgba = samples_to_rgba(
+                &raw,
+                image.width,
+                image.height,
+                &ColourModel::Direct(base_colour(cs.as_bytes())?),
+            )
+            .with_context(|| format!("expanding inline image samples at {stream_id:?}"))?;
+            let decoded = Decoded {
+                w: image.width,
+                h: image.height,
+                rgba,
+                had_alpha: false,
+                icc: None,
+            };
+            let rgb = flatten_on_white(&decoded);
+            let scale = if image.effective_dpi > 0.0 {
+                (cfg.target_dpi / image.effective_dpi).min(1.0)
+            } else {
+                1.0
+            };
+            let resized = resize_rgb(&rgb, scale);
+            let encoded = encode_jpeg(&resized, cfg.quality, Subsampling::Y444)
+                .context("encoding inline image as DCTDecode")?;
+            let encoded_len = encoded.len();
+            let new_id = add_image_object(doc, &resized, encoded);
+            let name = format!("ImI{}", new_id.0);
+            add_xobject_to_resource(
+                doc,
+                (inline.resources_owner.0, inline.resources_owner.1),
+                name.as_bytes(),
+                new_id,
+            )?;
+
+            let replacement =
+                format!(" q {} 0 0 {} 0 0 cm /{} Do Q ", resized.w, resized.h, name).into_bytes();
+            patched.splice(inline.span_start..inline.span_end, replacement);
+            stats.bytes_before = stats
+                .bytes_before
+                .saturating_add((inline.data_end - inline.data_start) as u64);
+            stats.bytes_after = stats.bytes_after.saturating_add(encoded_len as u64);
+            stats.images_rewritten += 1;
+        }
+
+        let stream = doc
+            .get_object_mut(stream_id)
+            .with_context(|| format!("missing inline image stream {stream_id:?}"))?
+            .as_stream_mut()
+            .with_context(|| format!("object {stream_id:?} is not a stream"))?;
+        stream.content = patched;
+        stream
+            .dict
+            .set(b"Length", Object::Integer(stream.content.len() as i64));
+    }
+    Ok(())
+}
+
+/// Append a DCTDecode image XObject and return its id.
+fn add_image_object(doc: &mut Document, image: &Rgb8Image, jpeg: Vec<u8>) -> ObjectId {
+    let mut dict = Dictionary::new();
+    dict.set(b"Type", Object::Name(b"XObject".to_vec()));
+    dict.set(b"Subtype", Object::Name(b"Image".to_vec()));
+    dict.set(b"Width", Object::Integer(i64::from(image.w)));
+    dict.set(b"Height", Object::Integer(i64::from(image.h)));
+    dict.set(b"ColorSpace", Object::Name(b"DeviceRGB".to_vec()));
+    dict.set(b"BitsPerComponent", Object::Integer(8));
+    dict.set(b"Filter", Object::Name(b"DCTDecode".to_vec()));
+    let next = doc
+        .objects
+        .keys()
+        .map(|id| id.0)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    let id = (next, 0);
+    doc.objects
+        .insert(id, Object::Stream(Stream::new(dict, jpeg)));
+    // The writer builds the xref from this cached maximum, not from the map.
+    doc.max_id = doc.max_id.max(next);
+    if let Ok(size) = doc.trailer.get(b"Size").and_then(Object::as_i64) {
+        doc.trailer
+            .set(b"Size", Object::Integer(size.max(i64::from(next) + 1)));
+    }
+    id
+}
+
+/// Where a dictionary resolved through an object reference should be written.
+enum DictTarget {
+    Inline,
+    Reference(ObjectId),
+}
+
+fn dict_holder(obj: &Object) -> anyhow::Result<&Dictionary> {
+    match obj {
+        Object::Dictionary(dict) => Ok(dict),
+        Object::Stream(stream) => Ok(&stream.dict),
+        _ => anyhow::bail!("object is not a dictionary or stream"),
+    }
+}
+
+fn dict_holder_mut(obj: &mut Object) -> anyhow::Result<&mut Dictionary> {
+    match obj {
+        Object::Dictionary(dict) => Ok(dict),
+        Object::Stream(stream) => Ok(&mut stream.dict),
+        _ => anyhow::bail!("object is not a dictionary or stream"),
+    }
+}
+
+/// Register `name → image_id` under a Page or Form's `/Resources /XObject`,
+/// resolving (and preserving) indirect resource dictionaries.
+fn add_xobject_to_resource(
+    doc: &mut Document,
+    owner: ObjectId,
+    name: &[u8],
+    image_id: ObjectId,
+) -> anyhow::Result<()> {
+    let (mut resources, resources_target) = {
+        let owner_obj = doc
+            .get_object(owner)
+            .with_context(|| format!("missing resource owner {owner:?}"))?;
+        match dict_holder(owner_obj)?.get(b"Resources") {
+            Ok(Object::Reference(id)) => (
+                doc.get_object(*id)
+                    .and_then(Object::as_dict)
+                    .with_context(|| format!("missing resource dictionary {id:?}"))?
+                    .clone(),
+                DictTarget::Reference(*id),
+            ),
+            Ok(Object::Dictionary(dict)) => (dict.clone(), DictTarget::Inline),
+            Err(_) => (Dictionary::new(), DictTarget::Inline),
+            _ => anyhow::bail!("/Resources is not a dictionary"),
+        }
+    };
+
+    let (mut xobjects, xobjects_target) = match resources.get(b"XObject") {
+        Ok(Object::Reference(id)) => (
+            doc.get_object(*id)
+                .and_then(Object::as_dict)
+                .with_context(|| format!("missing /XObject dictionary {id:?}"))?
+                .clone(),
+            DictTarget::Reference(*id),
+        ),
+        Ok(Object::Dictionary(dict)) => (dict.clone(), DictTarget::Inline),
+        Err(_) => (Dictionary::new(), DictTarget::Inline),
+        _ => anyhow::bail!("/XObject is not a dictionary"),
+    };
+    xobjects.set(name, Object::Reference(image_id));
+    match xobjects_target {
+        DictTarget::Reference(id) => {
+            *doc.get_object_mut(id)
+                .and_then(Object::as_dict_mut)
+                .with_context(|| format!("missing /XObject dictionary {id:?}"))? = xobjects;
+        }
+        DictTarget::Inline => {
+            resources.set(b"XObject", Object::Dictionary(xobjects));
+        }
+    }
+    match resources_target {
+        DictTarget::Reference(id) => {
+            *doc.get_object_mut(id)
+                .and_then(Object::as_dict_mut)
+                .with_context(|| format!("missing resource dictionary {id:?}"))? = resources;
+        }
+        DictTarget::Inline => {
+            dict_holder_mut(doc.get_object_mut(owner)?)?
+                .set(b"Resources", Object::Dictionary(resources));
+        }
+    }
+    Ok(())
 }
 
 /// Object IDs referenced as `/SMask` or `/Mask` by any image XObject.
@@ -1330,6 +1582,199 @@ mod tests {
                 "predictor {predictor}: unexpected error {msg}"
             );
         }
+    }
+
+    #[test]
+    fn finds_and_rewrites_an_inline_image_nested_in_a_form_xobject() {
+        let mut doc = lopdf::Document::load(fixture("nested-inline.pdf")).unwrap();
+        let a = analyse(&doc);
+        assert_eq!(
+            a.images.iter().filter(|i| i.filter == "inline").count(),
+            1,
+            "inline image inside a Form XObject was missed"
+        );
+        let stats = tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+        )
+        .unwrap();
+        assert!(stats.images_rewritten >= 1);
+    }
+
+    /// The fixture's compressed data deliberately contains `b"EI"`. A raw scan
+    /// for that delimiter would truncate the image and leave garbage behind;
+    /// the length implied by /W /H /BPC /CS must locate the real EI instead.
+    #[test]
+    fn inline_image_ei_bytes_inside_data_do_not_truncate_the_span() {
+        use crate::pdf::analyse::scan_inline_images;
+
+        let doc = lopdf::Document::load(fixture("nested-inline.pdf")).unwrap();
+        let form = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
+        let content = &form.content;
+        let spans = scan_inline_images(content).unwrap();
+        assert_eq!(spans.len(), 1);
+        let span = &spans[0];
+        assert!(
+            content[span.data_start..span.data_end]
+                .windows(2)
+                .any(|pair| pair == b"EI"),
+            "fixture no longer exercises the false-EI case"
+        );
+        assert_eq!(&content[span.data_end..span.data_end + 3], b"\nEI");
+        assert_eq!((span.width, span.height, span.bpc), (200, 100, 8));
+    }
+
+    /// `Tj` exists only inside the Form, not in the page content stream.
+    #[test]
+    fn finds_text_inside_a_form_xobject() {
+        let doc = lopdf::Document::load(fixture("nested-inline.pdf")).unwrap();
+        let page_content = &doc.get_object((4, 0)).unwrap().as_stream().unwrap().content;
+        assert!(!String::from_utf8_lossy(page_content).contains("Tj"));
+        assert!(analyse(&doc).has_text);
+    }
+
+    /// A Form that invokes itself (directly or through another Form) must not
+    /// recurse forever, and the image inside it must still be inventoried.
+    #[test]
+    fn cycles_in_form_xobjects_terminate() {
+        let mut inline = b"BI /W 4 /H 4 /BPC 8 /CS /DeviceRGB ID ".to_vec();
+        inline.extend_from_slice(&[128u8; 4 * 4 * 3]);
+        inline.extend_from_slice(b" EI\n");
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", b"/Fm0 Do\n"),
+            stream_object(
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm1 6 0 R >> >> >>",
+                b"BT (form) Tj ET /Fm1 Do\n",
+            ),
+            stream_object(
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm0 5 0 R >> >> >>",
+                &inline,
+            ),
+        ];
+        let doc = lopdf::Document::load_mem(&raw_pdf(&objects)).unwrap();
+        let a = analyse(&doc);
+        assert_eq!(a.images.iter().filter(|i| i.filter == "inline").count(), 1);
+        assert!(a.has_text, "text inside a Form reached through a cycle");
+    }
+
+    /// An inline image filter we cannot measure must surface as an explicit
+    /// tier-1 error, never as a silently truncated rewrite.
+    #[test]
+    fn unsupported_inline_form_errors_explicitly() {
+        let mut content = b"BI /W 4 /H 4 /BPC 8 /CS /DeviceRGB /F /DCTDecode ID ".to_vec();
+        content.extend_from_slice(b"\xff\xd8\xff\xd9");
+        content.extend_from_slice(b" EI\n");
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", &content),
+        ];
+        let mut doc = lopdf::Document::load_mem(&raw_pdf(&objects)).unwrap();
+        let a = analyse(&doc);
+        assert!(a.inline_error.is_some(), "analysis must report the form");
+        let err = tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").to_lowercase().contains("inline"),
+            "expected an explicit inline-image error, got {err:#}"
+        );
+    }
+
+    /// The placement matrix inside a Form must feed an image XObject's DPI;
+    /// without recursion this falls back to `width / 8.5` (≈23.5 here).
+    #[test]
+    fn form_placement_matrix_sets_image_dpi() {
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", b"/Fm0 Do\n"),
+            stream_object(
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Resources << /XObject << /Im0 6 0 R >> >> >>",
+                b"q 72 0 0 72 0 0 cm /Im0 Do Q\n",
+            ),
+            stream_object(
+                b"<< /Type /XObject /Subtype /Image /Width 200 /Height 100 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode >>",
+                &[],
+            ),
+        ];
+        let doc = lopdf::Document::load_mem(&raw_pdf(&objects)).unwrap();
+        let a = analyse(&doc);
+        assert_eq!(a.images.len(), 1);
+        assert!(
+            (a.images[0].effective_dpi - 200.0).abs() < 0.01,
+            "Form placement was ignored: {}",
+            a.images[0].effective_dpi
+        );
+    }
+
+    /// Saving and reloading proves the patched content stream, the new image
+    /// XObject and the Form's resource entry all survive serialisation.
+    #[test]
+    fn rewritten_inline_pdf_round_trips_with_a_valid_xobject() {
+        let mut doc = lopdf::Document::load(fixture("nested-inline.pdf")).unwrap();
+        let a = analyse(&doc);
+        tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let reloaded = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(reloaded.get_pages().len(), 1);
+
+        let form = reloaded.get_object((5, 0)).unwrap().as_stream().unwrap();
+        let content = String::from_utf8_lossy(&form.content);
+        assert!(!content.contains("BI "), "inline image survived: {content}");
+        assert!(content.contains(" Do "), "no replacement XObject Do");
+        assert!(content.contains("Tj"), "form text was lost");
+        let xobjects = form
+            .dict
+            .get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let refs: Vec<ObjectId> = xobjects
+            .iter()
+            .filter_map(|(_, value)| value.as_reference().ok())
+            .collect();
+        assert_eq!(refs.len(), 1, "replacement was not registered");
+        let image = reloaded.get_object(refs[0]).unwrap().as_stream().unwrap();
+        assert_eq!(
+            image.dict.get(b"Subtype").unwrap().as_name().unwrap(),
+            b"Image"
+        );
+        assert_eq!(
+            image.dict.get(b"Filter").unwrap().as_name().unwrap(),
+            b"DCTDecode"
+        );
+        assert_eq!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), 200);
+        assert_eq!(image.dict.get(b"Height").unwrap().as_i64().unwrap(), 100);
+        assert!(!image.content.is_empty());
     }
 
     #[test]

@@ -1,10 +1,31 @@
 //! Read-only PDF inventory: page count, image XObjects, text, signatures,
 //! encryption. Nothing here rasterises or rewrites a page.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 
+use flate2::{Decompress, FlushDecompress, Status};
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+
+/// Hard ceiling on the decoded sample buffer of one untrusted inline image.
+const MAX_INLINE_SAMPLE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Where an inline image lives, so tier 1 can replace the exact `BI … EI` span
+/// and register the replacement XObject in the right resource dictionary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineRef {
+    /// Content stream object holding the `BI … EI` bytes.
+    pub stream_id: (u32, u16),
+    /// Page or Form whose `/Resources /XObject` receives the replacement.
+    pub resources_owner: (u32, u16),
+    pub span_start: usize,
+    pub span_end: usize,
+    pub data_start: usize,
+    pub data_end: usize,
+    /// `""` for uncompressed data, otherwise the inline image's data filter.
+    pub data_filter: String,
+}
 
 /// One image XObject found in the document.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,6 +39,8 @@ pub struct ImageXObject {
     pub colorspace: String,
     pub has_smask: bool,
     pub effective_dpi: f32,
+    /// Set only for inline images; `obj_id` then names their content stream.
+    pub inline: Option<InlineRef>,
 }
 
 /// Everything the compression tiers need to know about a PDF before touching it.
@@ -30,6 +53,10 @@ pub struct PdfAnalysis {
     pub has_text: bool,
     pub encrypted: bool,
     pub signed: bool,
+    /// An inline image whose form cannot be measured safely. Analysis is
+    /// read-only, so it records the reason here; tier 1 turns it into an
+    /// explicit error instead of silently leaving a corrupt rewrite.
+    pub inline_error: Option<String>,
 }
 
 /// Analyse an already-loaded document. Analysis never mutates `doc`.
@@ -59,59 +86,37 @@ pub fn analyse(doc: &Document) -> PdfAnalysis {
         }
     }
 
-    // Page content is walked once for both placement matrices and `Tj`/`TJ`.
-    // Recursing into Form XObjects is Task 19's job.
+    // Page content and every reachable Form XObject are walked for placement
+    // matrices, inline images and `Tj`/`TJ`. A visited set makes XObject
+    // reference cycles (including a Form invoking itself) terminate.
     let mut has_text = false;
+    let mut inline_images = Vec::new();
+    let mut inline_error = None;
+    let mut visited_forms = HashSet::new();
     for page_id in doc.page_iter() {
-        let xobjects = page_xobjects(doc, page_id);
-        let Ok(content) = doc
-            .get_page_content(page_id)
-            .and_then(|bytes| Content::decode(&bytes))
-        else {
-            continue;
-        };
-
-        // `q`/`Q` push and pop the CTM; `cm` post-multiplies it. An image is
-        // painted into the unit square transformed by the CTM at its `Do`.
-        let mut ctm_stack = vec![Matrix::identity()];
-        for op in &content.operations {
-            match op.operator.as_str() {
-                "q" => ctm_stack.push(*ctm_stack.last().unwrap()),
-                "Q" => {
-                    if ctm_stack.len() > 1 {
-                        ctm_stack.pop();
-                    }
-                }
-                "cm" => {
-                    if let Some(placed) = matrix_from_operands(&op.operands) {
-                        let top = ctm_stack.last_mut().unwrap();
-                        *top = top.mul(placed);
-                    }
-                }
-                "Do" => {
-                    let Some(name) = op.operands.first().and_then(|o| o.as_name().ok()) else {
-                        continue;
-                    };
-                    let Some(&id) = xobjects.get(name) else {
-                        continue;
-                    };
-                    let Some(&index) = image_by_id.get(&id) else {
-                        continue;
-                    };
-                    // First placement wins: an XObject reused at several sizes
-                    // has no single "effective" DPI.
-                    if images[index].effective_dpi <= 0.0 {
-                        let dpi = dpi_from_ctm(&images[index], ctm_stack.last().unwrap());
-                        if dpi > 0.0 {
-                            images[index].effective_dpi = dpi;
-                        }
-                    }
-                }
-                "Tj" | "TJ" => has_text = true,
-                _ => {}
-            }
+        let resources = page_resources(doc, page_id);
+        for stream_id in page_content_ids(doc, page_id) {
+            let Ok(stream) = doc.get_object(stream_id).and_then(Object::as_stream) else {
+                continue;
+            };
+            let content = stream.content.clone();
+            walk_content(
+                doc,
+                stream_id,
+                page_id,
+                &content,
+                Matrix::identity(),
+                &resources,
+                &mut visited_forms,
+                &image_by_id,
+                &mut images,
+                &mut inline_images,
+                &mut has_text,
+                &mut inline_error,
+            );
         }
     }
+    images.extend(inline_images);
 
     for image in &mut images {
         if image.effective_dpi <= 0.0 {
@@ -129,6 +134,201 @@ pub fn analyse(doc: &Document) -> PdfAnalysis {
         has_text,
         encrypted,
         signed,
+        inline_error,
+    }
+}
+
+/// Merge the page's own resources with the inherited ones (own wins).
+fn page_resources(doc: &Document, page_id: ObjectId) -> Dictionary {
+    let (own, inherited_ids) = doc
+        .get_page_resources(page_id)
+        .unwrap_or((None, Vec::new()));
+    let mut merged = Dictionary::new();
+    for id in inherited_ids {
+        if let Ok(resources) = doc.get_object(id).and_then(Object::as_dict) {
+            merge_dict(&mut merged, resources);
+        }
+    }
+    if let Some(own) = own {
+        merge_dict(&mut merged, &own);
+    }
+    merged
+}
+
+fn merge_dict(dst: &mut Dictionary, src: &Dictionary) {
+    for (key, value) in src.iter() {
+        dst.set(key.clone(), value.clone());
+    }
+}
+
+/// Object ids of a page's `/Contents`, including arrays of streams.
+fn page_content_ids(doc: &Document, page_id: ObjectId) -> Vec<ObjectId> {
+    let Ok(page) = doc.get_object(page_id).and_then(Object::as_dict) else {
+        return Vec::new();
+    };
+    match page.get(b"Contents") {
+        Ok(Object::Reference(id)) => vec![*id],
+        Ok(Object::Array(values)) => values
+            .iter()
+            .filter_map(|o| o.as_reference().ok())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn is_form(doc: &Document, id: ObjectId) -> bool {
+    doc.get_object(id)
+        .and_then(Object::as_stream)
+        .is_ok_and(|stream| {
+            stream
+                .dict
+                .get(b"Subtype")
+                .ok()
+                .and_then(|o| o.as_name().ok())
+                == Some(b"Form")
+        })
+}
+
+/// A Form inherits the caller's resources unless it declares its own.
+fn form_resources(doc: &Document, form: &Dictionary, parent: &Dictionary) -> Dictionary {
+    match form.get(b"Resources") {
+        Ok(Object::Dictionary(dict)) => dict.clone(),
+        Ok(Object::Reference(id)) => doc
+            .get_object(*id)
+            .and_then(Object::as_dict)
+            .map(Dictionary::clone)
+            .unwrap_or_else(|_| parent.clone()),
+        _ => parent.clone(),
+    }
+}
+
+fn matrix_from_dict(dict: &Dictionary) -> Matrix {
+    match dict.get(b"Matrix") {
+        Ok(Object::Array(values)) => matrix_from_operands(&values).unwrap_or_else(Matrix::identity),
+        _ => Matrix::identity(),
+    }
+}
+
+/// Walk one content stream (a page's or a Form's) and recurse into the Forms it
+/// invokes. `resources_owner` is the Page/Form whose resources the stream uses.
+#[allow(clippy::too_many_arguments)]
+fn walk_content(
+    doc: &Document,
+    stream_id: ObjectId,
+    resources_owner: ObjectId,
+    content: &[u8],
+    ctm: Matrix,
+    resources: &Dictionary,
+    visited_forms: &mut HashSet<ObjectId>,
+    image_by_id: &HashMap<ObjectId, usize>,
+    xobject_images: &mut [ImageXObject],
+    inline_images: &mut Vec<ImageXObject>,
+    has_text: &mut bool,
+    inline_error: &mut Option<String>,
+) {
+    let spans = match scan_inline_images(content) {
+        Ok(spans) => spans,
+        Err(err) => {
+            // Read-only analysis cannot fail. Record the reason; tier 1 turns
+            // it into an explicit error rather than writing a corrupt stream.
+            if inline_error.is_none() {
+                *inline_error = Some(err.to_string());
+            }
+            Vec::new()
+        }
+    };
+    for span in &spans {
+        inline_images.push(ImageXObject {
+            obj_id: (stream_id.0, stream_id.1),
+            pixels: (span.width as u64)
+                .saturating_mul(span.height as u64)
+                .min(u32::MAX as u64) as u32,
+            width: span.width,
+            height: span.height,
+            filter: "inline".to_string(),
+            bpc: span.bpc,
+            colorspace: String::from_utf8_lossy(&span.color_space).into_owned(),
+            has_smask: false,
+            effective_dpi: 0.0,
+            inline: Some(InlineRef {
+                stream_id: (stream_id.0, stream_id.1),
+                resources_owner: (resources_owner.0, resources_owner.1),
+                span_start: span.span_start,
+                span_end: span.span_end,
+                data_start: span.data_start,
+                data_end: span.data_end,
+                data_filter: String::from_utf8_lossy(&span.filter).into_owned(),
+            }),
+        });
+    }
+
+    // lopdf's content parser rejects filtered inline images, so replace each
+    // `BI … EI` span with spaces of equal length before decoding the operators.
+    let masked = mask_inline_images(content, &spans);
+    let Ok(parsed) = Content::decode(&masked) else {
+        return;
+    };
+    let mut xobjects = HashMap::new();
+    collect_xobjects(doc, resources, &mut xobjects);
+
+    // `q`/`Q` push and pop the CTM; `cm` post-multiplies it. An image XObject is
+    // painted into the unit square transformed by the CTM at its `Do`.
+    let mut ctm_stack = vec![ctm];
+    for op in &parsed.operations {
+        match op.operator.as_str() {
+            "q" => ctm_stack.push(*ctm_stack.last().unwrap()),
+            "Q" => {
+                if ctm_stack.len() > 1 {
+                    ctm_stack.pop();
+                }
+            }
+            "cm" => {
+                if let Some(placed) = matrix_from_operands(&op.operands) {
+                    let top = ctm_stack.last_mut().unwrap();
+                    *top = top.mul(placed);
+                }
+            }
+            "Do" => {
+                let Some(name) = op.operands.first().and_then(|o| o.as_name().ok()) else {
+                    continue;
+                };
+                let Some(&id) = xobjects.get(name) else {
+                    continue;
+                };
+                if let Some(&index) = image_by_id.get(&id) {
+                    // First placement wins: an XObject reused at several sizes
+                    // has no single "effective" DPI.
+                    if xobject_images[index].effective_dpi <= 0.0 {
+                        let dpi = dpi_from_ctm(&xobject_images[index], ctm_stack.last().unwrap());
+                        if dpi > 0.0 {
+                            xobject_images[index].effective_dpi = dpi;
+                        }
+                    }
+                } else if is_form(doc, id) && visited_forms.insert(id) {
+                    let Ok(stream) = doc.get_object(id).and_then(Object::as_stream) else {
+                        continue;
+                    };
+                    let form_resources = form_resources(doc, &stream.dict, resources);
+                    let form_matrix = matrix_from_dict(&stream.dict);
+                    walk_content(
+                        doc,
+                        id,
+                        id,
+                        &stream.content,
+                        ctm_stack.last().unwrap().mul(form_matrix),
+                        &form_resources,
+                        visited_forms,
+                        image_by_id,
+                        xobject_images,
+                        inline_images,
+                        has_text,
+                        inline_error,
+                    );
+                }
+            }
+            "Tj" | "TJ" => *has_text = true,
+            _ => {}
+        }
     }
 }
 
@@ -161,6 +361,7 @@ fn image_from_stream(id: ObjectId, stream: &Stream) -> Option<ImageXObject> {
         colorspace: first_name(dict, b"ColorSpace"),
         has_smask,
         effective_dpi: 0.0,
+        inline: None,
     })
 }
 
@@ -210,23 +411,6 @@ fn is_signature(obj: &Object) -> bool {
         .is_some_and(|name| name == b"Sig")
 }
 
-/// Resolve `/XObject` resource names for a page, including inherited resources.
-fn page_xobjects(doc: &Document, page_id: ObjectId) -> HashMap<Vec<u8>, ObjectId> {
-    let mut map = HashMap::new();
-    let (own, inherited_ids) = doc
-        .get_page_resources(page_id)
-        .unwrap_or((None, Vec::new()));
-    if let Some(resources) = own {
-        collect_xobjects(doc, resources, &mut map);
-    }
-    for id in inherited_ids {
-        if let Ok(resources) = doc.get_object(id).and_then(Object::as_dict) {
-            collect_xobjects(doc, resources, &mut map);
-        }
-    }
-    map
-}
-
 fn collect_xobjects(doc: &Document, resources: &Dictionary, out: &mut HashMap<Vec<u8>, ObjectId>) {
     let Ok(value) = resources.get(b"XObject") else {
         return;
@@ -243,6 +427,409 @@ fn collect_xobjects(doc: &Document, resources: &Dictionary, out: &mut HashMap<Ve
             }
         }
     }
+}
+
+/// Byte span and decoded header of one `BI … EI` inline image.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct InlineSpan {
+    pub span_start: usize,
+    pub span_end: usize,
+    pub data_start: usize,
+    pub data_end: usize,
+    pub width: u32,
+    pub height: u32,
+    pub bpc: u8,
+    pub color_space: Vec<u8>,
+    pub filter: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub(crate) enum InlineScanError {
+    /// The image form is valid PDF but outside this tier's scope.
+    Unsupported(String),
+    /// The bytes do not form a well-bounded `BI … EI` sequence.
+    Malformed(String),
+}
+
+impl fmt::Display for InlineScanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(reason) => write!(f, "unsupported inline image: {reason}"),
+            Self::Malformed(reason) => write!(f, "malformed inline image: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for InlineScanError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenKind {
+    Word,
+    Name,
+    Literal,
+    Hex,
+    OpenDict,
+    CloseDict,
+    OpenArray,
+    CloseArray,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Token<'a> {
+    text: &'a [u8],
+    start: usize,
+    end: usize,
+    kind: TokenKind,
+}
+
+fn is_ws(byte: u8) -> bool {
+    matches!(byte, 0 | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
+}
+
+fn is_delim(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+/// Minimal PDF content lexer. It only needs to find keywords and names; strings
+/// are consumed as single tokens so their contents cannot fake a `BI`/`EI`.
+fn next_token(data: &[u8], from: usize) -> Option<Token<'_>> {
+    let mut i = from;
+    loop {
+        while i < data.len() && is_ws(data[i]) {
+            i += 1;
+        }
+        if i < data.len() && data[i] == b'%' {
+            while i < data.len() && data[i] != b'\n' && data[i] != b'\r' {
+                i += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    if i >= data.len() {
+        return None;
+    }
+    let start = i;
+    let kind = match data[i] {
+        b'(' => {
+            let mut depth = 1usize;
+            i += 1;
+            while i < data.len() && depth > 0 {
+                match data[i] {
+                    b'\\' => i = (i + 2).min(data.len()),
+                    b'(' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b')' => {
+                        depth -= 1;
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+            TokenKind::Literal
+        }
+        b'<' if data.get(i + 1) == Some(&b'<') => {
+            i += 2;
+            TokenKind::OpenDict
+        }
+        b'<' => {
+            i += 1;
+            while i < data.len() && data[i] != b'>' {
+                i += 1;
+            }
+            if i < data.len() {
+                i += 1;
+            }
+            TokenKind::Hex
+        }
+        b'>' if data.get(i + 1) == Some(&b'>') => {
+            i += 2;
+            TokenKind::CloseDict
+        }
+        b'[' => {
+            i += 1;
+            TokenKind::OpenArray
+        }
+        b']' => {
+            i += 1;
+            TokenKind::CloseArray
+        }
+        b'/' => {
+            i += 1;
+            while i < data.len() && !is_ws(data[i]) && !is_delim(data[i]) {
+                i += 1;
+            }
+            TokenKind::Name
+        }
+        b')' | b'>' | b'{' | b'}' => {
+            // Stray delimiters still have to advance the cursor: an empty
+            // token would otherwise leave an untrusted stream looping forever.
+            i += 1;
+            TokenKind::Word
+        }
+        _ => {
+            while i < data.len() && !is_ws(data[i]) && !is_delim(data[i]) {
+                i += 1;
+            }
+            TokenKind::Word
+        }
+    };
+    Some(Token {
+        text: &data[start..i],
+        start,
+        end: i,
+        kind,
+    })
+}
+
+fn parse_u32(text: &[u8]) -> Option<u32> {
+    std::str::from_utf8(text).ok()?.parse().ok()
+}
+
+pub(crate) fn inline_channels(color_space: &[u8]) -> usize {
+    match color_space {
+        b"DeviceGray" | b"Gray" => 1,
+        b"DeviceCMYK" | b"CMYK" => 4,
+        _ => 3,
+    }
+}
+
+/// Number of uncompressed sample bytes implied by the inline image dictionary.
+///
+/// This is the crux of safe inline-image handling: the `EI` delimiter must never
+/// be found by scanning raw bytes, because compressed (or even binary) data can
+/// legitimately contain the two bytes `0x45 0x49`.
+fn inline_sample_length(
+    width: u32,
+    height: u32,
+    bpc: u8,
+    channels: usize,
+) -> Result<usize, InlineScanError> {
+    if bpc != 8 {
+        return Err(InlineScanError::Unsupported(format!(
+            "bit depth {bpc} is not supported (only 8)"
+        )));
+    }
+    let row = (width as usize)
+        .checked_mul(channels)
+        .ok_or_else(|| InlineScanError::Unsupported("inline image row length overflow".into()))?;
+    let total = row
+        .checked_mul(height as usize)
+        .ok_or_else(|| InlineScanError::Unsupported("inline image sample count overflow".into()))?;
+    if total > MAX_INLINE_SAMPLE_BYTES {
+        return Err(InlineScanError::Unsupported(format!(
+            "inline image needs {total} sample bytes, above the {MAX_INLINE_SAMPLE_BYTES} byte limit"
+        )));
+    }
+    Ok(total)
+}
+
+/// Inflate an inline image's Flate data and return the exact compressed length.
+///
+/// The low-level decompressor is used so `total_in` counts only bytes actually
+/// consumed from the stream, with no read-ahead past the zlib end marker.
+pub(crate) fn flate_inline_data(
+    content: &[u8],
+    start: usize,
+    expected: usize,
+) -> Result<(usize, Vec<u8>), InlineScanError> {
+    let mut decompressor = Decompress::new(true);
+    let mut samples = vec![0u8; expected];
+    let (mut in_pos, mut out_pos) = (0usize, 0usize);
+    loop {
+        let before_in = decompressor.total_in();
+        let before_out = decompressor.total_out();
+        let status = decompressor
+            .decompress(
+                &content[start + in_pos..],
+                &mut samples[out_pos..],
+                FlushDecompress::None,
+            )
+            .map_err(|e| InlineScanError::Malformed(format!("inline Flate stream: {e}")))?;
+        in_pos += (decompressor.total_in() - before_in) as usize;
+        out_pos += (decompressor.total_out() - before_out) as usize;
+        match status {
+            Status::StreamEnd => break,
+            Status::Ok if out_pos == expected => break,
+            Status::Ok if in_pos == 0 && out_pos == 0 => {
+                return Err(InlineScanError::Malformed(
+                    "inline Flate stream made no progress".into(),
+                ));
+            }
+            Status::Ok => {}
+            Status::BufError => {
+                return Err(InlineScanError::Malformed(
+                    "inline Flate stream is truncated".into(),
+                ));
+            }
+        }
+    }
+    if out_pos != expected {
+        return Err(InlineScanError::Malformed(format!(
+            "inline Flate stream decoded {out_pos} bytes, expected {expected}"
+        )));
+    }
+    Ok((start + in_pos, samples))
+}
+
+/// Find every inline image in one content stream.
+pub(crate) fn scan_inline_images(content: &[u8]) -> Result<Vec<InlineSpan>, InlineScanError> {
+    let mut spans = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(token) = next_token(content, cursor) {
+        cursor = token.end;
+        if token.kind != TokenKind::Word || token.text != b"BI" {
+            continue;
+        }
+
+        let (mut width, mut height, mut bpc) = (None, None, None);
+        let (mut color_space, mut filter) = (None, None);
+        let mut unsupported = None;
+        let mut after_id = None;
+        let mut dict_cursor = token.end;
+        while let Some(entry) = next_token(content, dict_cursor) {
+            dict_cursor = entry.end;
+            if entry.kind == TokenKind::Word && entry.text == b"ID" {
+                after_id = Some(entry.end);
+                break;
+            }
+            if entry.kind != TokenKind::Name {
+                continue;
+            }
+            let value = next_token(content, dict_cursor);
+            if let Some(value) = value {
+                dict_cursor = value.end;
+            }
+            match entry.text {
+                b"/W" | b"/Width" => width = value.and_then(|v| parse_u32(v.text)),
+                b"/H" | b"/Height" => height = value.and_then(|v| parse_u32(v.text)),
+                b"/BPC" | b"/BitsPerComponent" => {
+                    bpc = value
+                        .and_then(|v| parse_u32(v.text))
+                        .and_then(|v| u8::try_from(v).ok())
+                }
+                b"/CS" | b"/ColorSpace" => match value {
+                    Some(v) if v.kind == TokenKind::Name => {
+                        color_space = Some(v.text[1..].to_vec());
+                    }
+                    _ => unsupported = Some("non-name /CS".to_string()),
+                },
+                b"/F" | b"/Filter" => match value {
+                    Some(v) if v.kind == TokenKind::Name => {
+                        filter = Some(v.text[1..].to_vec());
+                    }
+                    _ => unsupported = Some("non-name /F".to_string()),
+                },
+                b"/IM" | b"/ImageMask" | b"/D" | b"/Decode" => {
+                    unsupported = Some(format!(
+                        "/{} on an inline image",
+                        String::from_utf8_lossy(&entry.text[1..])
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let after_id = after_id.ok_or_else(|| {
+            InlineScanError::Malformed("inline image dictionary has no ID operator".into())
+        })?;
+        if let Some(reason) = unsupported {
+            return Err(InlineScanError::Unsupported(reason));
+        }
+        let width =
+            width.ok_or_else(|| InlineScanError::Malformed("inline image has no /W".into()))?;
+        let height =
+            height.ok_or_else(|| InlineScanError::Malformed("inline image has no /H".into()))?;
+        let bpc =
+            bpc.ok_or_else(|| InlineScanError::Malformed("inline image has no /BPC".into()))?;
+        let color_space = color_space
+            .ok_or_else(|| InlineScanError::Malformed("inline image has no /CS".into()))?;
+        if !matches!(
+            color_space.as_slice(),
+            b"DeviceGray" | b"Gray" | b"DeviceRGB" | b"RGB" | b"DeviceCMYK" | b"CMYK"
+        ) {
+            return Err(InlineScanError::Unsupported(format!(
+                "inline image colour space {}",
+                String::from_utf8_lossy(&color_space)
+            )));
+        }
+
+        // The spec puts exactly one whitespace byte between `ID` and the data.
+        if after_id >= content.len() || !is_ws(content[after_id]) {
+            return Err(InlineScanError::Malformed(
+                "ID is not followed by a whitespace byte".into(),
+            ));
+        }
+        let data_start = after_id + 1;
+        let expected = inline_sample_length(width, height, bpc, inline_channels(&color_space))?;
+        let data_end = match filter.as_deref() {
+            None => {
+                let end = data_start.checked_add(expected).ok_or_else(|| {
+                    InlineScanError::Malformed("inline image data offset overflow".into())
+                })?;
+                if end > content.len() {
+                    return Err(InlineScanError::Malformed(
+                        "inline image data extends past the content stream".into(),
+                    ));
+                }
+                end
+            }
+            Some(b"FlateDecode") | Some(b"Fl") => {
+                flate_inline_data(content, data_start, expected)?.0
+            }
+            Some(other) => {
+                return Err(InlineScanError::Unsupported(format!(
+                    "inline image filter {}",
+                    String::from_utf8_lossy(other)
+                )));
+            }
+        };
+
+        // Only now that the length is known do we look for the terminator.
+        let mut ei = data_end;
+        if ei >= content.len() || !is_ws(content[ei]) {
+            return Err(InlineScanError::Malformed(
+                "inline image data is not followed by whitespace".into(),
+            ));
+        }
+        while ei < content.len() && is_ws(content[ei]) {
+            ei += 1;
+        }
+        if content.get(ei..ei + 2) != Some(b"EI")
+            || (ei + 2 < content.len() && !is_ws(content[ei + 2]))
+        {
+            return Err(InlineScanError::Malformed(
+                "inline image data is not followed by the EI operator".into(),
+            ));
+        }
+        spans.push(InlineSpan {
+            span_start: token.start,
+            span_end: ei + 2,
+            data_start,
+            data_end,
+            width,
+            height,
+            bpc,
+            color_space,
+            filter: filter.unwrap_or_default(),
+        });
+        cursor = ei + 2;
+    }
+    Ok(spans)
+}
+
+/// Replace `BI … EI` spans with equal-length whitespace so lopdf can parse the
+/// remaining operators without trying (and failing) to decode inline images.
+fn mask_inline_images(content: &[u8], spans: &[InlineSpan]) -> Vec<u8> {
+    let mut masked = content.to_vec();
+    for span in spans {
+        masked[span.span_start..span.span_end].fill(b' ');
+    }
+    masked
 }
 
 /// PDF transformation matrix in row-vector form:
