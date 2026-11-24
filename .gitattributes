@@ -1,0 +1,2 @@
+# PDF fixtures are binary: never apply line-ending conversion on commit/checkout.
+*.pdf binary

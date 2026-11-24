@@ -1,0 +1,12 @@
+[package]
+name = "bic-ipc"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+bic-core = { path = "../bic-core" }
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+serde_json.workspace = true
