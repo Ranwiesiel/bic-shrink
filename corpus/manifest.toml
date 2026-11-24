@@ -19,11 +19,15 @@ expect_max_bytes = 34678
 expect_warnings = []
 
 # 12 MP (4000 x 3000), photo-like content: Classify picks the photo policy.
+# Ceiling refreshed after the JPEG encoder switched from mozjpeg's progressive
+# scan optimisation to a single sequential scan (progressive + trellis can emit
+# a symbol missing from an earlier statistics-pass Huffman table). Still q=88,
+# scale 1.0, comfortably under the 500kb target.
 [[case]]
 file = "photo.jpg"
 target = "500kb"
 expect_reached = true
-expect_max_bytes = 293661
+expect_max_bytes = 329759
 expect_warnings = []
 
 # Already tiny: the encoder cannot make it meaningfully smaller, and must not
