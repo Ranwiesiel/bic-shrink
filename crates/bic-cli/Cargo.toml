@@ -3,3 +3,18 @@ name = "bic-cli"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+
+[[bin]]
+name = "bic"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+bic-core = { path = "../bic-core" }
+bic-ipc = { path = "../bic-ipc" }
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+tempfile.workspace = true
