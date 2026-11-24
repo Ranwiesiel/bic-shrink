@@ -1,0 +1,148 @@
+/// Bounds and headroom settings that drive the convergence search.
+#[derive(Debug, Clone, Copy)]
+pub struct SearchCfg {
+    pub q_lo: u8,
+    pub q_max: u8,
+    pub s_lo: f32,
+    pub headroom_frac: f32,
+    pub headroom_min: usize,
+}
+
+/// The only size information the search needs from an encoder.
+pub trait SizeProbe {
+    fn size(&mut self, q: u8, scale: f32) -> anyhow::Result<usize>;
+}
+
+/// A quality/scale pair that fits, together with its measured size.
+#[derive(Debug, Clone, Copy)]
+pub struct Outcome {
+    pub q: u8,
+    pub scale: f32,
+    pub bytes: usize,
+}
+
+#[derive(Debug)]
+pub enum SearchError {
+    /// Even the cheapest probe `(q_lo, s_lo)` exceeds the budget.
+    Infeasible { min_achievable: usize },
+    /// The probe itself failed (encoder error); kept distinct from infeasibility
+    /// so a broken encoder is never reported as "target too small".
+    Probe(anyhow::Error),
+}
+
+impl From<anyhow::Error> for SearchError {
+    fn from(err: anyhow::Error) -> Self {
+        SearchError::Probe(err)
+    }
+}
+
+/// `target − max(2 KiB, 2 % of target)`, with the headroom terms taken from `cfg`.
+pub fn budget(target: u64, cfg: &SearchCfg) -> usize {
+    let h = ((target as f64 * cfg.headroom_frac as f64) as usize).max(cfg.headroom_min);
+    (target as usize).saturating_sub(h)
+}
+
+/// Maximise `q` at full scale subject to the headroom-adjusted budget.
+///
+/// The second argument is the raw per-file target, so headroom is subtracted
+/// before any probe is compared against it. Steps 2–5 of spec §6.2 (resolution fallback,
+/// headroom recovery, verification) belong to the next task; until then a
+/// target that cannot fit `q_lo` at `s = 1` is reported as infeasible.
+pub fn converge(
+    probe: &mut dyn SizeProbe,
+    budget: usize,
+    cfg: &SearchCfg,
+) -> Result<Outcome, SearchError> {
+    // `budget` is the raw per-file target: callers (and the synthetic tests)
+    // pass it directly, so headroom is subtracted here before any comparison.
+    let budget = crate::search::budget(budget as u64, cfg);
+
+    // Feasibility first: the cheapest possible probe.
+    let min_achievable = probe.size(cfg.q_lo, cfg.s_lo)?;
+    if min_achievable > budget {
+        return Err(SearchError::Infeasible { min_achievable });
+    }
+
+    // Bisect q at full resolution, keeping the invariant "lo always fits".
+    let mut lo = cfg.q_lo;
+    let mut lo_bytes = probe.size(lo, 1.0)?;
+    if lo_bytes > budget {
+        // Task 6 adds the resolution fallback for this case.
+        return Err(SearchError::Infeasible { min_achievable });
+    }
+    let mut hi = cfg.q_max;
+    for _ in 0..8 {
+        let mid = lo + (hi - lo) / 2;
+        let bytes = probe.size(mid, 1.0)?;
+        if bytes <= budget {
+            lo = mid;
+            lo_bytes = bytes;
+        } else {
+            hi = mid;
+        }
+    }
+
+    Ok(Outcome {
+        q: lo,
+        scale: 1.0,
+        bytes: lo_bytes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// size = k * w * h * s^2 * q^1.5  — monotone in both arguments.
+    struct Model {
+        w: u32,
+        h: u32,
+        k: f64,
+    }
+    impl SizeProbe for Model {
+        fn size(&mut self, q: u8, scale: f32) -> anyhow::Result<usize> {
+            let s = scale as f64;
+            Ok((self.k * self.w as f64 * self.h as f64 * s * s * (q as f64).powf(1.5)) as usize)
+        }
+    }
+    fn cfg() -> SearchCfg {
+        SearchCfg {
+            q_lo: 60,
+            q_max: 88,
+            s_lo: 0.30,
+            headroom_frac: 0.02,
+            headroom_min: 2048,
+        }
+    }
+
+    #[test]
+    fn budget_subtracts_the_larger_of_two_kib_and_two_percent() {
+        assert_eq!(budget(100_000, &cfg()), 97_952);
+        assert_eq!(budget(10_000, &cfg()), 7_952);
+    }
+
+    #[test]
+    fn finds_the_maximal_quality_that_fits_at_full_scale() {
+        let mut m = Model {
+            w: 2000,
+            h: 2000,
+            k: 1.0,
+        };
+        // at s=1: size = 4e6 * q^1.5; q=80 -> ~2.86e9, so target 3e9 leaves q*=81
+        let out = converge(&mut m, 3_000_000_000, &cfg()).unwrap();
+        assert_eq!(out.scale, 1.0);
+        assert!(m.size(out.q, 1.0).unwrap() <= 2_940_000_000);
+        assert!(m.size(out.q + 1, 1.0).unwrap() > 2_940_000_000);
+    }
+
+    #[test]
+    fn never_returns_quality_below_the_floor() {
+        let mut m = Model {
+            w: 2000,
+            h: 2000,
+            k: 1.0,
+        };
+        let out = converge(&mut m, 2_000_000_000, &cfg()).unwrap();
+        assert!(out.q >= 60);
+    }
+}
