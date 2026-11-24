@@ -12,6 +12,7 @@ use crate::image::png::PngRung;
 use crate::image::{decode, encode_png, flatten_on_white, ladder, Decoded, ImageProbe};
 use crate::output::{is_writable_dir, write_atomic, NameAllocator};
 use crate::pdf::compress_pdf;
+use crate::pdf::merge::merge_images_to_pdf_outcome;
 use crate::policy::{classify, policy_for, policy_lower, Class, Policy};
 use crate::probe::{probe_bytes, Kind};
 use crate::report::{FileReport, JobReport, Params, PolicyChoice, Status, Warning, SCHEMA};
@@ -492,6 +493,144 @@ pub fn run(
     job
 }
 
+/// Explicit merge mode: every input becomes one page of a single target-size
+/// PDF. `JobOptions` and `run()` stay untouched (controller ruling 5); this is
+/// a separate entry point because merge has a different output contract.
+pub fn run_merge(
+    inputs: &[PathBuf],
+    opts: &JobOptions,
+    cancel: &CancelToken,
+    on: &mut dyn FnMut(Progress),
+) -> JobReport {
+    let started = Instant::now();
+    let started_at = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+
+    // One output for the whole batch: name it after the first input but give it
+    // a .pdf extension, then let the batch allocator keep the name collision-free.
+    let base = inputs
+        .first()
+        .map(|path| path.with_extension("pdf"))
+        .unwrap_or_else(|| PathBuf::from("merged.pdf"));
+    let mut allocator = NameAllocator::new();
+    let out = allocator.claim(&base, opts.out_dir.as_deref());
+
+    // `allow_lower` is intentionally ignored: merge's single lower-tier retry
+    // is internal to `merge_images_to_pdf_outcome` and always available.
+    let class = match opts.policy {
+        PolicyChoice::Auto | PolicyChoice::Document => Class::Document,
+        PolicyChoice::Photo => Class::Photo,
+    };
+    let mut report = FileReport {
+        input: inputs
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(", "),
+        output: None,
+        status: Status::Failed,
+        in_bytes: inputs
+            .iter()
+            .map(|path| std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0))
+            .sum(),
+        out_bytes: None,
+        target_bytes: opts.target,
+        reached: false,
+        min_achievable_bytes: None,
+        policy: class,
+        params: Params::default(),
+        warnings: Vec::new(),
+    };
+
+    on(Progress::FileStarted {
+        index: 0,
+        total: 1,
+        path: out.clone(),
+    });
+
+    if cancel.is_cancelled() {
+        report.status = Status::Skipped;
+    } else {
+        let result = (|| -> Result<(), JobError> {
+            on(Progress::Stage {
+                index: 0,
+                stage: StageName::Analysing,
+            });
+            let bytes = inputs
+                .iter()
+                .map(std::fs::read)
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(anyhow::Error::from)?;
+            if inputs.iter().any(|path| path.as_path() == out.as_path()) {
+                return Err(anyhow::anyhow!("refusing to overwrite the input file").into());
+            }
+            let parent = out.parent().unwrap_or_else(|| Path::new(""));
+            if !is_writable_dir(parent) {
+                return Err(anyhow::anyhow!(
+                    "output directory is not writable: {}",
+                    parent.display()
+                )
+                .into());
+            }
+
+            on(Progress::Stage {
+                index: 0,
+                stage: StageName::Searching,
+            });
+            let outcome = match merge_images_to_pdf_outcome(&bytes, opts.target, class) {
+                Ok(outcome) => outcome,
+                Err(SearchError::Infeasible { min_achievable }) => {
+                    return Err(JobError::Infeasible { min_achievable });
+                }
+                Err(SearchError::Probe(_)) => return Err(JobError::Other),
+            };
+            on(Progress::Stage {
+                index: 0,
+                stage: StageName::Encoding,
+            });
+            report.params = outcome.params.first().cloned().unwrap_or_default();
+
+            write_atomic(&out, &outcome.bytes)?;
+            on(Progress::Stage {
+                index: 0,
+                stage: StageName::Verifying,
+            });
+            let written = std::fs::metadata(&out).map_err(anyhow::Error::from)?.len();
+            if written != outcome.bytes.len() as u64 {
+                return Err(anyhow::anyhow!(
+                    "written size {} != encoded size {}",
+                    written,
+                    outcome.bytes.len()
+                )
+                .into());
+            }
+
+            report.output = Some(out.to_string_lossy().into_owned());
+            report.status = Status::Ok;
+            report.out_bytes = Some(written);
+            report.reached = written <= opts.target;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            apply_error(&mut report, error);
+        }
+    }
+
+    on(Progress::FileFinished {
+        index: 0,
+        report: report.clone(),
+    });
+    let job = JobReport {
+        schema: SCHEMA,
+        started_at,
+        duration_ms: started.elapsed().as_millis() as u64,
+        files: vec![report],
+    };
+    on(Progress::Finished(job.clone()));
+    job
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,6 +898,39 @@ mod tests {
             file.warnings.contains(&Warning::SignatureInvalidated),
             "signed PDF must warn: {file:?}"
         );
+    }
+
+    #[test]
+    fn merge_run_writes_one_pdf_for_all_inputs_and_reports_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.jpg");
+        let b = dir.path().join("b.png");
+        std::fs::copy(fixture("photo.jpg"), &a).unwrap();
+        std::fs::copy(fixture("tiny.png"), &b).unwrap();
+        let mut events = Vec::new();
+        let rep = run_merge(
+            &[a, b],
+            &JobOptions {
+                target: 200_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |event| events.push(event),
+        );
+        assert_eq!(rep.files.len(), 1);
+        let file = &rep.files[0];
+        assert_eq!(file.status, Status::Ok, "unexpected report: {file:?}");
+        assert!(file.reached);
+        let out = dir.path().join("a-compressed.pdf");
+        let bytes = std::fs::read(&out).unwrap();
+        assert_eq!(sniff(&bytes), Kind::Pdf);
+        assert_eq!(
+            lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
+            2
+        );
+        assert!(matches!(events.last(), Some(Progress::Finished(_))));
     }
 
     #[test]

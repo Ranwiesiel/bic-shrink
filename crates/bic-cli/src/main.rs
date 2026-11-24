@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{anyhow, bail, Result};
-use bic_core::exec::{run, CancelToken, JobOptions};
+use bic_core::exec::{run, run_merge, CancelToken, JobOptions};
 use bic_core::{PolicyChoice, Status};
 use bic_ipc::JobReport;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
@@ -18,6 +18,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     Compress(CompressArgs),
+    Merge(MergeArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -64,10 +65,33 @@ struct CompressArgs {
     paths: Vec<PathBuf>,
 }
 
+/// Merge images into one target-size PDF (one page per image).
+#[derive(Debug, Args)]
+struct MergeArgs {
+    /// Combined target size for the resulting PDF.
+    #[arg(long, value_parser = parse_target)]
+    target: u64,
+
+    /// Emit a JobReport on stdout and suppress all human output.
+    #[arg(long, action = ArgAction::SetTrue)]
+    json: bool,
+
+    /// Input images (after `--`).
+    #[arg(last = true, required = true, value_name = "PATH")]
+    paths: Vec<PathBuf>,
+}
+
 fn main() {
     let cli = Cli::parse();
     let code = match cli.command {
         Command::Compress(args) => match compress(args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("bic: {err:#}");
+                2
+            }
+        },
+        Command::Merge(args) => match merge(args) {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("bic: {err:#}");
@@ -86,6 +110,23 @@ fn compress(args: CompressArgs) -> Result<i32> {
         out_dir: args.out_dir,
     };
     let report = run(&args.paths, &opts, &CancelToken::new(), &mut |_| {});
+    let code = exit_code(&report);
+    if args.json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        print_human(&report);
+    }
+    Ok(code)
+}
+
+fn merge(args: MergeArgs) -> Result<i32> {
+    let opts = JobOptions {
+        target: args.target,
+        policy: PolicyChoice::Auto,
+        allow_lower: false,
+        out_dir: None,
+    };
+    let report = run_merge(&args.paths, &opts, &CancelToken::new(), &mut |_| {});
     let code = exit_code(&report);
     if args.json {
         println!("{}", serde_json::to_string(&report)?);

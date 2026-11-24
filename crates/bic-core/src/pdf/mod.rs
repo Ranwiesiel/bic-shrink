@@ -1,4 +1,5 @@
 pub mod analyse;
+pub mod merge;
 pub mod tier0;
 pub mod tier1;
 pub mod tier2;

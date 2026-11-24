@@ -28,6 +28,20 @@ impl ImageProbe {
         })
     }
 
+    /// Build a JPEG-output probe from already-decoded RGB pixels.
+    ///
+    /// Merge-to-PDF must emit a JPEG for every page even when the input is a
+    /// PNG/WebP, which `ImageProbe::new` cannot encode. The pixels are supplied
+    /// by the caller so decoding happens exactly once.
+    pub fn from_rgb(pixels: Rgb8Image, subsampling: Subsampling) -> Self {
+        Self {
+            pixels,
+            kind: Kind::Jpeg,
+            subsampling,
+            last: None,
+        }
+    }
+
     /// Use the caller's policy subsampling for JPEG probes (Document = Y444,
     /// Photo = Y420). Defaults to Y420. Any cached encode is discarded because
     /// its bytes were produced with the previous setting.
