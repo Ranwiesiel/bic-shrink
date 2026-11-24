@@ -5,16 +5,13 @@ use crate::policy::{Rgb8Image, Subsampling};
 use crate::probe::{sniff, Kind};
 use crate::search::SizeProbe;
 
-/// The JPEG search uses one subsampling mode for every candidate, so the
-/// measured sizes stay comparable across the quality/scale grid.
-const SEARCH_SUBSAMPLING: Subsampling = Subsampling::Y420;
-
 /// Decode-once size oracle. Pixels are decoded to RGB8 a single time; the most
 /// recent `(q, scale)` encode is memoised so the search can re-read its size
 /// without re-encoding, and `take_encoded` hands the winning bytes to the caller.
 pub struct ImageProbe {
     pixels: Rgb8Image,
     kind: Kind,
+    subsampling: Subsampling,
     last: Option<(u8, f32, Vec<u8>)>,
 }
 
@@ -25,8 +22,18 @@ impl ImageProbe {
         Ok(Self {
             pixels,
             kind,
+            subsampling: Subsampling::Y420,
             last: None,
         })
+    }
+
+    /// Use the caller's policy subsampling for JPEG probes (Document = Y444,
+    /// Photo = Y420). Defaults to Y420. Any cached encode is discarded because
+    /// its bytes were produced with the previous setting.
+    pub fn with_subsampling(mut self, sub: Subsampling) -> Self {
+        self.subsampling = sub;
+        self.last = None;
+        self
     }
 
     /// Return the bytes produced by the last `size` call, clearing the cache.
@@ -45,7 +52,7 @@ impl SizeProbe for ImageProbe {
 
         let scaled = resize_rgb(&self.pixels, scale);
         let bytes = match self.kind {
-            Kind::Jpeg => encode_jpeg(&scaled, q, SEARCH_SUBSAMPLING)?,
+            Kind::Jpeg => encode_jpeg(&scaled, q, self.subsampling)?,
             other => anyhow::bail!("encoding for {other:?} is not implemented yet"),
         };
         let len = bytes.len();
@@ -95,6 +102,16 @@ mod tests {
         let c = p.size(80, 0.5).unwrap();
         assert!(a < b);
         assert!(c < b);
+    }
+
+    #[test]
+    fn with_subsampling_changes_the_encoded_size() {
+        let bytes = include_bytes!("../../tests/fixtures/photo.jpg");
+        let mut y420 = ImageProbe::new(bytes).unwrap();
+        let mut y444 = ImageProbe::new(bytes)
+            .unwrap()
+            .with_subsampling(Subsampling::Y444);
+        assert_ne!(y420.size(70, 1.0).unwrap(), y444.size(70, 1.0).unwrap());
     }
 
     #[test]
