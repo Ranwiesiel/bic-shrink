@@ -14,7 +14,7 @@ use crate::output::{is_writable_dir, write_atomic, NameAllocator};
 use crate::pdf::compress_pdf;
 use crate::pdf::merge::merge_images_to_pdf_outcome;
 use crate::policy::{classify, policy_for, policy_lower, Class, Policy};
-use crate::probe::{probe_bytes, Kind};
+use crate::probe::{probe_bytes, Kind, Probe};
 use crate::report::{FileReport, JobReport, Params, PolicyChoice, Status, Warning, SCHEMA};
 use crate::search::{converge, SearchCfg, SearchError, SizeProbe};
 
@@ -49,6 +49,14 @@ pub enum Progress {
         index: usize,
         total: usize,
         path: PathBuf,
+    },
+    /// Probe-derived warnings, announced before any decoding/encoding starts so
+    /// an unattended UI can surface §7.5 warnings before the job runs. The
+    /// frozen v1 `JobReport` schema is unchanged: these also stay on
+    /// `FileReport.warnings` even when a later path check fails the file.
+    Warning {
+        index: usize,
+        warnings: Vec<Warning>,
     },
     Stage {
         index: usize,
@@ -259,6 +267,27 @@ fn search_cfg(policy: &Policy) -> SearchCfg {
     }
 }
 
+/// Warnings that are knowable from the cheap probe alone. Emitting them before
+/// the work closure is what makes §7.5's "shown before the job starts" real,
+/// and attaching them to every `FileReport` keeps them visible even when the
+/// output path is later rejected.
+fn probe_warnings(probe: &Probe) -> Vec<Warning> {
+    let mut warnings = Vec::new();
+    if probe.signed {
+        warnings.push(Warning::SignatureInvalidated);
+    }
+    if probe.encrypted {
+        warnings.push(Warning::Encrypted);
+    }
+    if probe.animated {
+        warnings.push(Warning::AnimatedRefused);
+    }
+    if probe.kind == Kind::Unsupported {
+        warnings.push(Warning::UnsupportedFormat);
+    }
+    warnings
+}
+
 fn base_report(input: &Path, opts: &JobOptions, class: Class, in_bytes: u64) -> FileReport {
     FileReport {
         input: input.to_string_lossy().into_owned(),
@@ -308,6 +337,24 @@ fn process_file(
         Err(_) => return base_report(input, opts, Class::Document, in_bytes),
     };
 
+    // Surface every probe-derived warning before any work starts, not deep
+    // inside a format-specific branch (spec §7.5). The report keeps a copy so
+    // consumers that never watch Progress still see it.
+    let early_warnings = probe_warnings(&probe);
+    if !early_warnings.is_empty() {
+        on(Progress::Warning {
+            index,
+            warnings: early_warnings.clone(),
+        });
+    }
+    if probe.animated {
+        // Spec §10: animated WebP/GIF is detected and refused *explicitly* in
+        // the MVP. Silently emitting the first frame loses data.
+        let mut report = base_report(input, opts, Class::Document, in_bytes);
+        report.warnings = early_warnings;
+        return report;
+    }
+
     // PDF pixels are not decoded until Tasks 15–20; image kinds need them for
     // graphic/photo classification.
     let decoded = match probe.kind {
@@ -324,6 +371,7 @@ fn process_file(
         PolicyChoice::Photo => Class::Photo,
     };
     let mut report = base_report(input, opts, class, in_bytes);
+    report.warnings = early_warnings;
 
     let result = (|| -> Result<(), JobError> {
         let policy = if opts.allow_lower {
@@ -382,15 +430,9 @@ fn process_file(
                 )
             }
             Kind::Pdf => {
-                // Rewriting a signed PDF invalidates its signature even though
-                // the bytes stay valid; surface that *before* starting the job
-                // so a CLI/GUI consumer can warn (spec §7.5).
-                if probe.signed {
-                    report.warnings.push(Warning::SignatureInvalidated);
-                }
-                if probe.encrypted {
-                    report.warnings.push(Warning::Encrypted);
-                }
+                // Signature/encryption warnings were emitted from the probe
+                // before this closure ran (spec §7.5) and are already on the
+                // report; a later path failure must not erase them.
                 on(Progress::Stage {
                     index,
                     stage: StageName::Searching,
@@ -409,7 +451,6 @@ fn process_file(
                 (outcome.bytes, outcome.params)
             }
             Kind::Unsupported => {
-                report.warnings.push(Warning::UnsupportedFormat);
                 return Err(anyhow::anyhow!("unsupported input format").into());
             }
         };
@@ -898,6 +939,127 @@ mod tests {
             file.warnings.contains(&Warning::SignatureInvalidated),
             "signed PDF must warn: {file:?}"
         );
+    }
+
+    /// Final review: §10 requires animated WebP to be *refused explicitly*,
+    /// not silently downgraded to its first frame.
+    #[test]
+    fn animated_webp_is_refused_with_an_explicit_warning_and_no_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("anim.webp");
+        std::fs::copy(fixture("anim.webp"), &src).unwrap();
+        let mut events = Vec::new();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 40_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |e| events.push(e),
+        );
+        let file = &rep.files[0];
+        assert_eq!(file.status, Status::Failed, "unexpected report: {file:?}");
+        assert!(file.output.is_none());
+        assert_eq!(file.warnings, vec![Warning::AnimatedRefused]);
+        assert!(!dir.path().join("anim-compressed.webp").exists());
+        assert!(
+            events.iter().any(
+                |e| matches!(e, Progress::Warning { warnings, .. } if warnings.contains(&Warning::AnimatedRefused))
+            ),
+            "no early animated warning event: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                Progress::Stage {
+                    stage: StageName::Encoding,
+                    ..
+                }
+            )),
+            "an animated file must never be encoded"
+        );
+    }
+
+    /// Final review: the warning must be announced from the probe before any
+    /// encoding, not only after the PDF branch's path checks pass.
+    #[test]
+    fn signed_pdf_warning_is_emitted_before_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("signed.pdf");
+        std::fs::copy(fixture("signed.pdf"), &src).unwrap();
+        let mut events = Vec::new();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 10_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |e| events.push(e),
+        );
+        assert_eq!(rep.files[0].status, Status::Ok);
+        let warning_at = events
+            .iter()
+            .position(|e| {
+                matches!(e, Progress::Warning { warnings, .. } if warnings.contains(&Warning::SignatureInvalidated))
+            })
+            .expect("no early signature warning event");
+        let encoding_at = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Progress::Stage {
+                        stage: StageName::Encoding,
+                        ..
+                    }
+                )
+            })
+            .expect("no encoding stage");
+        assert!(
+            warning_at < encoding_at,
+            "warning must precede encoding: {events:?}"
+        );
+    }
+
+    /// Final review: a signed PDF whose output path fails still carries the
+    /// §7.5 warning on its `FileReport`.
+    #[test]
+    fn signed_pdf_warning_survives_a_later_path_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("signed.pdf");
+        std::fs::copy(fixture("signed.pdf"), &src).unwrap();
+        // A regular file used as `out_dir` cannot host the output; the work
+        // closure fails at its writability pre-flight, after the probe.
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"x").unwrap();
+        let mut events = Vec::new();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 10_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: Some(blocker),
+            },
+            &CancelToken::new(),
+            &mut |e| events.push(e),
+        );
+        let file = &rep.files[0];
+        assert_eq!(file.status, Status::Failed, "unexpected report: {file:?}");
+        assert!(file.output.is_none());
+        assert!(
+            file.warnings.contains(&Warning::SignatureInvalidated),
+            "the warning must survive the path failure: {file:?}"
+        );
+        assert!(events.iter().any(
+            |e| matches!(e, Progress::Warning { warnings, .. } if warnings.contains(&Warning::SignatureInvalidated))
+        ));
     }
 
     #[test]

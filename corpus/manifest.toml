@@ -70,15 +70,15 @@ expect_reached = true
 expect_max_bytes = 338
 expect_warnings = []
 
-# Animated WebP: no warning in the MVP contract (spec §7.5 only requires
-# signature/encrypted warnings, both PDF-only), and the first frame is the
-# output. `AnimatedRefused` is not emitted by the M0 engine.
+# Animated WebP: spec §10 requires animation to be detected and refused
+# explicitly in the MVP. No output, hard failure, and the frozen warning
+# vocabulary's `animated_refused` is surfaced instead of silently keeping the
+# first frame.
 [[case]]
 file = "anim.webp"
 target = "10kb"
-expect_reached = true
-expect_max_bytes = 72
-expect_warnings = []
+expect_reached = false
+expect_warnings = ["animated_refused"]
 
 # PNG magic bytes but no decodable image: a hard failure, no output, no
 # warning (the warning vocabulary has no "corrupt image" variant).

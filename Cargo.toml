@@ -33,5 +33,11 @@ assert_cmd = "2"
 [profile.release]
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Deliberate deviation from the plan's locked `panic = "abort"` (final-review
+# ruling 36): mozjpeg reports libjpeg errors by unwinding, and `bic-core`
+# contains that with `catch_unwind`. Under `abort` that containment is inert in
+# release builds and one bad image kills the whole unattended batch, violating
+# spec §8.2 ("one bad file never fails the batch"). Slightly larger binary;
+# measure against M1's 150 ms budget when the GUI lands.
+panic = "unwind"
 strip = "symbols"

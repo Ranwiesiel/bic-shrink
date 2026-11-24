@@ -265,8 +265,17 @@ fn walk_content(
             Vec::new()
         }
     };
-    for span in &spans {
-        inline_images.push(ImageXObject {
+    // lopdf's content parser rejects filtered inline images, so replace each
+    // `BI … EI` span with spaces of equal length before decoding the operators.
+    let masked = mask_inline_images(content, &spans);
+
+    // Final review: an inline image paints into the unit square, so its DPI is
+    // `pixels / (CTM point width / 72)` — exactly the XObject formula. Using the
+    // old `width / 8.5` fallback reported a small logo as ~23 dpi and dragged
+    // the global min-DPI search down until real scans were destroyed.
+    let ctms = inline_ctms(&masked, &spans, ctm);
+    for (span, span_ctm) in spans.iter().zip(ctms) {
+        let mut image = ImageXObject {
             obj_id: (stream_id.0, stream_id.1),
             pixels: (span.width as u64)
                 .saturating_mul(span.height as u64)
@@ -288,12 +297,11 @@ fn walk_content(
                 data_filter: String::from_utf8_lossy(&span.filter).into_owned(),
                 effective_resources: resources.clone(),
             }),
-        });
+        };
+        image.effective_dpi = dpi_from_ctm(&image, &span_ctm);
+        inline_images.push(image);
     }
 
-    // lopdf's content parser rejects filtered inline images, so replace each
-    // `BI … EI` span with spaces of equal length before decoding the operators.
-    let masked = mask_inline_images(content, &spans);
     let Ok(parsed) = Content::decode(&masked) else {
         return;
     };
@@ -939,6 +947,79 @@ fn dpi_from_ctm(image: &ImageXObject, ctm: &Matrix) -> f32 {
         return 0.0;
     };
     (pixels as f32 * 72.0 / points).abs()
+}
+
+/// Snapshot the CTM in force at the start of every inline image.
+///
+/// The `BI … EI` bytes are blanked before lopdf parses the operators, so the
+/// parser emits no token at the image's position. Re-walk the same masked bytes
+/// with the module lexer, tracking `q`/`Q`/`cm`, and record the current CTM
+/// whenever a token crosses a span's `span_start`. An inline image paints into
+/// the unit square, so this snapshot is its placement matrix — the same value
+/// an image XObject gets at its `Do`.
+fn inline_ctms(masked: &[u8], spans: &[InlineSpan], initial: Matrix) -> Vec<Matrix> {
+    fn record(
+        out: &mut Vec<Matrix>,
+        next: &mut usize,
+        stack: &[Matrix],
+        spans: &[InlineSpan],
+        at: usize,
+    ) {
+        while *next < spans.len() && spans[*next].span_start <= at {
+            out.push(*stack.last().expect("empty CTM stack"));
+            *next += 1;
+        }
+    }
+
+    let mut out = Vec::with_capacity(spans.len());
+    let mut next = 0usize;
+    let mut stack = vec![initial];
+    let mut cursor = 0usize;
+    // PDF operands precede their operator; buffer numeric tokens until the
+    // next operator (`cm` consumes the most recent six).
+    let mut operands: Vec<f32> = Vec::new();
+    while let Some(token) = next_token(masked, cursor) {
+        cursor = token.end;
+        record(&mut out, &mut next, &stack, spans, token.start);
+        let number = if token.kind == TokenKind::Word {
+            std::str::from_utf8(token.text)
+                .ok()
+                .and_then(|s| s.parse::<f32>().ok())
+        } else {
+            None
+        };
+        if let Some(number) = number {
+            operands.push(number);
+            continue;
+        }
+        if token.kind == TokenKind::Word {
+            match token.text {
+                b"q" => stack.push(*stack.last().unwrap()),
+                b"Q" => {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                }
+                b"cm" if operands.len() >= 6 => {
+                    let v = &operands[operands.len() - 6..];
+                    let placed = Matrix {
+                        a: v[0],
+                        b: v[1],
+                        c: v[2],
+                        d: v[3],
+                        e: v[4],
+                        f: v[5],
+                    };
+                    let top = stack.last_mut().unwrap();
+                    *top = top.mul(placed);
+                }
+                _ => {}
+            }
+        }
+        operands.clear();
+    }
+    record(&mut out, &mut next, &stack, spans, masked.len());
+    out
 }
 
 #[cfg(test)]

@@ -1812,8 +1812,14 @@ mod tests {
             image.dict.get(b"Filter").unwrap().as_name().unwrap(),
             b"DCTDecode"
         );
-        assert_eq!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), 200);
-        assert_eq!(image.dict.get(b"Height").unwrap().as_i64().unwrap(), 100);
+        // Dimensions follow the CTM DPI now. This synthetic Form paints the
+        // inline image into the unit square (identity CTM => 200px / 1pt =
+        // 14400 dpi), so a 150 dpi target legitimately shrinks it hard; the
+        // old `width / 8.5` fallback happened to keep it at 200x100. This test
+        // is about serialisation, so assert a real image, not an exact size.
+        let w = image.dict.get(b"Width").unwrap().as_i64().unwrap();
+        let h = image.dict.get(b"Height").unwrap().as_i64().unwrap();
+        assert!((1..=200).contains(&w) && (1..=100).contains(&h), "{w}x{h}");
         assert!(!image.content.is_empty());
     }
 

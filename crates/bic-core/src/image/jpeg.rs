@@ -125,6 +125,24 @@ mod tests {
         }
     }
 
+    /// Release-profile guard for final-review finding 4. The workspace ships
+    /// with `panic = "unwind"` so the `catch_unwind` around mozjpeg is real;
+    /// under the old `panic = "abort"` this test aborts the whole test binary
+    /// instead of returning Err. Run explicitly with `cargo test --release -p
+    /// bic-core panic_unwind_containment_is_active`.
+    #[test]
+    fn panic_unwind_containment_is_active() {
+        let attempt = std::panic::catch_unwind(|| -> anyhow::Result<()> {
+            panic!("simulated libjpeg error");
+            #[allow(unreachable_code)]
+            Ok(())
+        });
+        assert!(
+            attempt.is_err(),
+            "panics must unwind under the shipped profile"
+        );
+    }
+
     #[test]
     fn rejects_buffers_that_are_not_rgb8() {
         let img = Rgb8Image {

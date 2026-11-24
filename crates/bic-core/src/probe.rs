@@ -74,8 +74,8 @@ pub fn probe_bytes(bytes: &[u8]) -> anyhow::Result<Probe> {
     }
 
     probe.animated = match kind {
-        Kind::Png => has_chunk_tag(bytes, b"acTL"),
-        Kind::WebP => has_chunk_tag(bytes, b"ANIM"),
+        Kind::Png => png_animated(bytes),
+        Kind::WebP => webp_animated(bytes),
         _ => false,
     };
 
@@ -86,8 +86,51 @@ pub fn probe_bytes(bytes: &[u8]) -> anyhow::Result<Probe> {
     Ok(probe)
 }
 
-fn has_chunk_tag(bytes: &[u8], tag: &[u8; 4]) -> bool {
-    bytes.windows(4).any(|window| window == tag)
+/// Walk the RIFF chunk table starting at byte 12 (after `RIFF`/size/`WEBP`).
+/// Each chunk is `FourCC(4) | size(4 LE) | payload | pad-to-even`. Only a
+/// *chunk header* named `ANIM` means animated; an `ANIM` byte sequence inside a
+/// payload is just image data and must not refuse a static file.
+fn webp_animated(bytes: &[u8]) -> bool {
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        if &bytes[pos..pos + 4] == b"ANIM" {
+            return true;
+        }
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+        let Some(next) = pos
+            .checked_add(8)
+            .and_then(|p| p.checked_add(size))
+            .and_then(|p| p.checked_add(size % 2))
+        else {
+            return false;
+        };
+        if next <= pos || next > bytes.len() {
+            return false;
+        }
+        pos = next;
+    }
+    false
+}
+
+/// Walk the PNG chunk table starting at byte 8 (after the 8-byte signature).
+/// Each chunk is `length(4 BE) | type(4) | payload | CRC(4)`. Only a chunk
+/// header named `acTL` marks an APNG.
+fn png_animated(bytes: &[u8]) -> bool {
+    let mut pos = 8usize;
+    while pos + 8 <= bytes.len() {
+        if &bytes[pos + 4..pos + 8] == b"acTL" {
+            return true;
+        }
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        let Some(next) = pos.checked_add(12).and_then(|p| p.checked_add(len)) else {
+            return false;
+        };
+        if next <= pos || next > bytes.len() {
+            return false;
+        }
+        pos = next;
+    }
+    false
 }
 
 fn exif_make(bytes: &[u8]) -> Option<String> {
@@ -129,6 +172,57 @@ mod tests {
     fn webp_probe_detects_animation() {
         let p = probe_bytes(include_bytes!("../tests/fixtures/anim.webp")).unwrap();
         assert!(p.animated);
+    }
+
+    #[test]
+    fn static_webp_is_not_animated_and_has_dimensions() {
+        // A real single-frame WebP from libwebp, with no ANIM/ANMF chunks.
+        let rgb = crate::policy::Rgb8Image {
+            w: 16,
+            h: 16,
+            data: vec![128; 16 * 16 * 3],
+        };
+        let static_webp = crate::image::webp::encode_webp(&rgb, 80, 4).unwrap();
+        let p = probe_bytes(&static_webp).unwrap();
+        assert_eq!(p.kind, Kind::WebP);
+        assert_eq!((p.width, p.height), (16, 16));
+        assert!(!p.animated, "a static WebP must not be refused");
+    }
+
+    #[test]
+    fn anim_bytes_inside_a_chunk_payload_are_not_a_chunk_header() {
+        // Old detection used a raw `windows(4)` scan: this file has `ANIM` in a
+        // *payload* and used to be reported animated. The chunk-table walk must
+        // only look at FourCC headers.
+        let mut fake = b"RIFF".to_vec();
+        fake.extend_from_slice(&16u32.to_le_bytes());
+        fake.extend_from_slice(b"WEBP");
+        fake.extend_from_slice(b"VP8 ");
+        fake.extend_from_slice(&4u32.to_le_bytes());
+        fake.extend_from_slice(b"ANIM"); // payload, not a chunk name
+        assert!(!webp_animated(&fake));
+
+        // A genuine (minimal) ANIM chunk header is still detected.
+        let mut anim = b"RIFF".to_vec();
+        anim.extend_from_slice(&12u32.to_le_bytes());
+        anim.extend_from_slice(b"WEBP");
+        anim.extend_from_slice(b"ANIM");
+        anim.extend_from_slice(&0u32.to_le_bytes());
+        assert!(webp_animated(&anim));
+
+        // Same rule for PNG: `acTL` in an IHDR-sized payload is not an APNG.
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&4u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(b"acTL");
+        png.extend_from_slice(&[0u8; 4]);
+        assert!(!png_animated(&png));
+
+        let mut apng = b"\x89PNG\r\n\x1a\n".to_vec();
+        apng.extend_from_slice(&0u32.to_be_bytes());
+        apng.extend_from_slice(b"acTL");
+        apng.extend_from_slice(&[0u8; 4]);
+        assert!(png_animated(&apng));
     }
 
     #[test]

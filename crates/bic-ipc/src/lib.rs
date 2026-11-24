@@ -25,7 +25,10 @@ pub enum Action {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "snake_case")]
+// Spec §8.1 pins the wire values as `win-shell | nautilus | direct | cli`.
+// `snake_case` emitted `win_shell`, so the spec's own request literal failed to
+// deserialize — the same frozen-schema defect as `PolicyChoice`.
+#[serde(rename_all = "kebab-case")]
 pub enum Origin {
     WinShell,
     Nautilus,

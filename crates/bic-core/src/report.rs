@@ -53,6 +53,7 @@ pub enum Warning {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "snake_case")]
 pub enum PolicyChoice {
     Auto,
     Document,

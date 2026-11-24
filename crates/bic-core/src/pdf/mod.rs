@@ -143,6 +143,10 @@ pub fn compress_pdf(
     let min_dpi = analysis
         .images
         .iter()
+        // Inline images carry their own CTM-based DPI and are rewritten into
+        // bounded-size XObjects by tier 1; a small logo must never steer the
+        // global DPI search and downscale real scans (final review finding 2).
+        .filter(|image| image.inline.is_none())
         .map(|image| image.effective_dpi)
         .filter(|dpi| *dpi > 0.0 && dpi.is_finite())
         .fold(f32::MAX, f32::min);
@@ -411,6 +415,102 @@ mod tests {
         assert_eq!(reloaded.get_pages().len(), 2);
         assert_eq!(extracted_text(&reloaded), text_before);
         assert!(analyse(&reloaded).has_text);
+    }
+
+    /// Final review finding 2: a small inline image must be measured from its
+    /// placement CTM, not the `width / 8.5` fallback, or its bogus ~23 dpi
+    /// drags the global search down and destroys the real scans.
+    #[test]
+    fn inline_logo_does_not_downscale_the_scans() {
+        let mut doc = lopdf::Document::load(fixture("scanned.pdf")).unwrap();
+        let page_id = doc.page_iter().next().unwrap();
+        let content_id = doc
+            .get_object(page_id)
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"Contents")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        // A 200x100 grey logo placed in a 1-inch box: its real DPI is 200,
+        // while the old fallback would report 200 / 8.5 = 23.5.
+        let mut inline =
+            b"q 72 0 0 72 0 0 cm\nBI /W 200 /H 100 /BPC 8 /CS /DeviceGray\nID\n".to_vec();
+        inline.extend(std::iter::repeat(b'\x80').take(200 * 100));
+        inline.extend_from_slice(b"\nEI\nQ\n");
+        let stream = doc
+            .get_object_mut(content_id)
+            .unwrap()
+            .as_stream_mut()
+            .unwrap();
+        inline.extend_from_slice(&stream.content);
+        stream.content = inline;
+        stream.dict.set(
+            b"Length",
+            lopdf::Object::Integer(stream.content.len() as i64),
+        );
+        let src = save_pdf(&mut doc.clone()).unwrap();
+
+        let before = analyse(&lopdf::Document::load_mem(&src).unwrap());
+        let logo = before.images.iter().find(|i| i.inline.is_some()).unwrap();
+        assert!(
+            (logo.effective_dpi - 200.0).abs() < 1.0,
+            "inline DPI must come from the CTM, got {}",
+            logo.effective_dpi
+        );
+        let scans: Vec<_> = before
+            .images
+            .iter()
+            .filter(|i| i.inline.is_none())
+            .collect();
+        assert_eq!(scans.len(), 12);
+        assert!(scans.iter().all(|i| i.effective_dpi > 90.0));
+
+        let out = compress_pdf(
+            &src,
+            500_000,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(out.bytes.len() <= 500_000);
+        assert_eq!(out.params.tier, Some(1));
+        // The reported DPI *is* the retained image DPI. With the bogus ~23 dpi
+        // inline fallback this search bottoms out near 12 dpi / 0.12 scale.
+        let retained_dpi = out.params.dpi.unwrap();
+        assert!(
+            retained_dpi >= 60,
+            "scans were crushed to {retained_dpi} dpi"
+        );
+        assert!(out.params.scale.unwrap() >= 0.6);
+
+        // Measure the pixels directly. The final object-stream save cannot be
+        // re-inventoried by lopdf, so re-run tier 1 in memory at the chosen DPI.
+        let mut trial = lopdf::Document::load_mem(&src).unwrap();
+        tier0(&mut trial).unwrap();
+        let analysis = analyse(&trial);
+        tier1(
+            &mut trial,
+            &analysis,
+            &Tier1Cfg {
+                target_dpi: retained_dpi as f32,
+                quality: out.params.quality.unwrap(),
+            },
+        )
+        .unwrap();
+        let after = analyse(&trial);
+        let scan_widths: Vec<u32> = after
+            .images
+            .iter()
+            .filter(|i| i.inline.is_none() && i.width >= 300)
+            .map(|i| i.width)
+            .collect();
+        assert_eq!(scan_widths.len(), 12, "unexpected images: {scan_widths:?}");
+        assert!(
+            scan_widths.iter().all(|&w| w >= 400),
+            "scans were downscaled by the inline logo: {scan_widths:?}"
+        );
     }
 
     #[test]
