@@ -61,11 +61,14 @@ pub fn policy_lower(_class: Class) -> Policy {
     }
 }
 
-/// Graphic-like means few distinct colours and low mean saturation on a 64×64
-/// downsample (spec §6.3 / §7.3). This is the single definition shared with the
-/// PNG rung gate; do not duplicate the predicate there.
+/// Graphic-like means few distinct colours and low mean saturation on a 256×256
+/// nearest-neighbour spatial sample (spec §6.3 / §7.3). 65,536 samples keep the
+/// `< 50,000 distinct colours` gate meaningful; a 64×64 sample (4,096 pixels)
+/// could never exceed it and collapsed the predicate to saturation alone.
+/// This is the single definition shared with the PNG rung gate; do not duplicate
+/// the predicate there.
 pub fn is_graphic_like(img: &Rgb8Image) -> bool {
-    const SAMPLE: usize = 64;
+    const SAMPLE: usize = 256;
     const MAX_DISTINCT: usize = 50_000;
     const MAX_SATURATION: f32 = 0.15;
 
@@ -143,6 +146,21 @@ mod tests {
         Rgb8Image { w, h, data }
     }
 
+    /// 65,536 pixels carrying 50 × 32 × 32 = 51,200 distinct near-grey colours
+    /// (175..=224 base plus 0..=31 offsets on G and B). Max channel <= 255 and
+    /// mean saturation ~= 0.095, so only the colour-count gate can reject it.
+    fn many_low_saturation_colours() -> Rgb8Image {
+        let (w, h) = (256u32, 256u32);
+        let mut data = Vec::with_capacity((w * h) as usize * 3);
+        for i in 0..(w * h) as usize {
+            let v = 175u8 + (i % 50) as u8;
+            let d1 = ((i / 50) % 32) as u8;
+            let d2 = ((i / (50 * 32)) % 32) as u8;
+            data.extend_from_slice(&[v, v + d1, v + d2]);
+        }
+        Rgb8Image { w, h, data }
+    }
+
     #[test]
     fn document_and_photo_policies_match_spec() {
         let d = policy_for(Class::Document);
@@ -188,5 +206,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(classify(&p, Some(&screenshot_like())), Class::Document);
+    }
+
+    #[test]
+    fn screenshot_like_is_graphic_like() {
+        assert!(is_graphic_like(&screenshot_like()));
+    }
+
+    #[test]
+    fn many_low_saturation_colours_are_photo_like() {
+        // A 64x64 sample sees at most 4,096 colours, so the < 50,000 gate could
+        // never fire and this low-saturation photo would be called a document.
+        assert!(!is_graphic_like(&many_low_saturation_colours()));
     }
 }
