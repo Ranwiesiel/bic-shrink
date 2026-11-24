@@ -1,0 +1,108 @@
+use crate::image::decode::{decode, flatten_on_white};
+use crate::image::jpeg::encode_jpeg;
+use crate::image::resize::resize_rgb;
+use crate::policy::{Rgb8Image, Subsampling};
+use crate::probe::{sniff, Kind};
+use crate::search::SizeProbe;
+
+/// The JPEG search uses one subsampling mode for every candidate, so the
+/// measured sizes stay comparable across the quality/scale grid.
+const SEARCH_SUBSAMPLING: Subsampling = Subsampling::Y420;
+
+/// Decode-once size oracle. Pixels are decoded to RGB8 a single time; the most
+/// recent `(q, scale)` encode is memoised so the search can re-read its size
+/// without re-encoding, and `take_encoded` hands the winning bytes to the caller.
+pub struct ImageProbe {
+    pixels: Rgb8Image,
+    kind: Kind,
+    last: Option<(u8, f32, Vec<u8>)>,
+}
+
+impl ImageProbe {
+    pub fn new(bytes: &[u8]) -> anyhow::Result<Self> {
+        let kind = sniff(bytes);
+        let pixels = flatten_on_white(&decode(bytes)?);
+        Ok(Self {
+            pixels,
+            kind,
+            last: None,
+        })
+    }
+
+    /// Return the bytes produced by the last `size` call, clearing the cache.
+    pub fn take_encoded(&mut self) -> Option<Vec<u8>> {
+        self.last.take().map(|(_, _, bytes)| bytes)
+    }
+}
+
+impl SizeProbe for ImageProbe {
+    fn size(&mut self, q: u8, scale: f32) -> anyhow::Result<usize> {
+        if let Some((cached_q, cached_scale, bytes)) = &self.last {
+            if *cached_q == q && *cached_scale == scale {
+                return Ok(bytes.len());
+            }
+        }
+
+        let scaled = resize_rgb(&self.pixels, scale);
+        let bytes = match self.kind {
+            Kind::Jpeg => encode_jpeg(&scaled, q, SEARCH_SUBSAMPLING)?,
+            other => anyhow::bail!("encoding for {other:?} is not implemented yet"),
+        };
+        let len = bytes.len();
+        self.last = Some((q, scale, bytes));
+        Ok(len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::image::decode::{decode, flatten_on_white};
+    use crate::image::jpeg::encode_jpeg;
+    use crate::policy::Subsampling;
+    use crate::search::SizeProbe;
+
+    use super::ImageProbe;
+
+    #[test]
+    fn jpeg_flattens_alpha_onto_white() {
+        let d = decode(include_bytes!("../../tests/fixtures/rgba.png")).unwrap();
+        let rgb = flatten_on_white(&d);
+        let out = encode_jpeg(&rgb, 80, Subsampling::Y444).unwrap();
+        assert_eq!(&out[0..2], &[0xFF, 0xD8]); // SOI
+        assert_eq!(&out[out.len() - 2..], &[0xFF, 0xD9]); // EOI
+        let back = decode(&out).unwrap();
+        assert_eq!((back.w, back.h), (rgb.w, rgb.h));
+        assert_eq!(&back.rgba[0..3], &[255, 255, 255]); // transparent became white
+    }
+
+    #[test]
+    fn cmyk_jpeg_is_converted_to_rgb_not_misinterpreted() {
+        let d = decode(include_bytes!("../../tests/fixtures/cmyk.jpg")).unwrap();
+        let rgb = flatten_on_white(&d);
+        // Adobe CMYK JPEG of a mid-grey patch; a naive RGB read gives a strong cast.
+        let (r, g, b) = (rgb.data[0], rgb.data[1], rgb.data[2]);
+        assert!(
+            r.abs_diff(g) < 12 && g.abs_diff(b) < 12,
+            "expected neutral grey, got ({r},{g},{b})"
+        );
+    }
+
+    #[test]
+    fn probe_is_monotone_in_quality_and_scale() {
+        let mut p = ImageProbe::new(include_bytes!("../../tests/fixtures/photo.jpg")).unwrap();
+        let a = p.size(40, 1.0).unwrap();
+        let b = p.size(80, 1.0).unwrap();
+        let c = p.size(80, 0.5).unwrap();
+        assert!(a < b);
+        assert!(c < b);
+    }
+
+    #[test]
+    fn take_encoded_returns_the_bytes_for_the_last_probe() {
+        let mut p = ImageProbe::new(include_bytes!("../../tests/fixtures/photo.jpg")).unwrap();
+        let n = p.size(70, 0.5).unwrap();
+        let out = p.take_encoded().unwrap();
+        assert_eq!(out.len(), n);
+        assert!(p.take_encoded().is_none());
+    }
+}
