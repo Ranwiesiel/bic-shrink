@@ -216,6 +216,7 @@ dependencies = [
  "bic-core",
  "bic-ipc",
  "clap",
+ "lopdf",
  "serde",
  "serde_json",
  "tempfile",

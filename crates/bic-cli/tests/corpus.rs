@@ -1,7 +1,8 @@
 //! Golden corpus: each fixture is compressed with `bic --json` and the report
 //! is checked against a hand-written manifest. The manifest asserts what
 //! *should* happen for a given input, not a snapshot of whatever the engine
-//! currently does. PDF fixtures arrive with the PDF engine in Task 20.
+//! currently does. PDF cases cover the tier-0/1 engine, warnings and page-tree
+//! invariance.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -62,16 +63,11 @@ fn parse_json(out: &Output) -> JobReport {
     })
 }
 
-/// Placeholder for the PDF cases that land in Task 20: count `/Page` objects,
-/// ignoring `/Pages` tree nodes. No current case produces a PDF, so this is
-/// only here to keep the manifest's `expect_pages` schema live.
+/// Real page-tree count. A raw `/Page` token scan would also match `/Pages`,
+/// `/PageMode`, `/PageLayout` and `/PageLabels`, and would miss pages hidden in
+/// an object stream (`/ObjStm`) — which lopdf emits at every final PDF save.
 fn pdf_page_count(path: &Path) -> u32 {
-    let bytes = std::fs::read(path).unwrap();
-    bytes
-        .windows(5)
-        .enumerate()
-        .filter(|(i, w)| *w == b"/Page" && bytes.get(i + 5) != Some(&b's'))
-        .count() as u32
+    lopdf::Document::load(path).unwrap().get_pages().len() as u32
 }
 
 #[test]

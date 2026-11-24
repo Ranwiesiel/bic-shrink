@@ -3,3 +3,357 @@ pub mod tier0;
 pub mod tier1;
 
 pub use analyse::{ImageXObject, PdfAnalysis};
+
+use anyhow::Context as _;
+use lopdf::Document;
+
+use crate::exec::CancelToken;
+use crate::policy::Policy;
+use crate::report::Params;
+use crate::search::SearchError;
+
+use self::analyse::analyse;
+use self::tier0::tier0;
+use self::tier1::{tier1, Tier1Cfg};
+
+/// The bytes and the reported parameters of a successful PDF search.
+#[derive(Debug, Clone)]
+pub struct PdfOutcome {
+    pub bytes: Vec<u8>,
+    pub params: Params,
+}
+
+/// Number of downward DPI probes and upward quality nudges after tier 0.
+const MAX_BISECTION_PROBES: usize = 4;
+const MAX_UPWARD_NUDGES: usize = 2;
+
+/// lopdf 0.37 only emits object streams through `save_with_options`, so the
+/// final save (not tier 0 itself) opts in here. Level 6 actually compresses the
+/// stream; the builder's default of 0 would only wrap it in an empty filter.
+fn save_pdf(doc: &mut Document) -> anyhow::Result<Vec<u8>> {
+    let options = lopdf::SaveOptions::builder()
+        .use_object_streams(true)
+        .use_xref_streams(true)
+        .compression_level(6)
+        .build();
+    let mut out = Vec::new();
+    doc.save_with_options(&mut out, options)
+        .context("serialising PDF")?;
+    Ok(out)
+}
+
+/// Tier 0 → tier 1 with a bounded DPI search. No tier ever rasterises a page;
+/// if even the policy's resolution floor cannot fit, search reports
+/// `Infeasible` with the size measured at the smallest DPI tried.
+pub fn compress_pdf(
+    bytes: &[u8],
+    target: u64,
+    policy: &Policy,
+    cancel: &CancelToken,
+) -> Result<PdfOutcome, SearchError> {
+    let mut doc = Document::load_mem(bytes)
+        .map_err(|e| SearchError::Probe(anyhow::anyhow!("PDF parse failed: {e}")))?;
+    let preliminary = analyse(&doc);
+    if preliminary.encrypted {
+        // Ghostscript and the tiers alike cannot read encrypted input without a
+        // password. Fail explicitly instead of saving a document we cannot see.
+        return Err(SearchError::Probe(anyhow::anyhow!(
+            "encrypted PDF requires a password"
+        )));
+    }
+
+    tier0(&mut doc).map_err(SearchError::Probe)?;
+    let analysis = analyse(&doc);
+    // The writer mutates version/max_id, so never save the baseline itself.
+    let baseline = save_pdf(&mut doc.clone()).map_err(SearchError::Probe)?;
+    if baseline.len() as u64 <= target {
+        return Ok(PdfOutcome {
+            bytes: baseline,
+            params: Params {
+                tier: Some(0),
+                ..Params::default()
+            },
+        });
+    }
+    if cancel.is_cancelled() {
+        return Err(SearchError::Probe(anyhow::anyhow!(
+            "cancelled before tier 1"
+        )));
+    }
+    if analysis.images.is_empty() || analysis.image_bytes == 0 {
+        return Err(SearchError::Infeasible {
+            min_achievable: baseline.len(),
+        });
+    }
+
+    let max_dpi = analysis
+        .images
+        .iter()
+        .map(|image| image.effective_dpi)
+        .fold(0.0f32, f32::max);
+    let min_dpi = analysis
+        .images
+        .iter()
+        .map(|image| image.effective_dpi)
+        .filter(|dpi| *dpi > 0.0 && dpi.is_finite())
+        .fold(f32::MAX, f32::min);
+    if !min_dpi.is_finite() || min_dpi <= 0.0 {
+        return Err(SearchError::Infeasible {
+            min_achievable: baseline.len(),
+        });
+    }
+    // The policy's resolution floor is a fraction of native effective DPI.
+    let floor_dpi = min_dpi * policy.s_floor.max(0.01);
+    // projected = image_bytes·(dpi/effective_dpi)² + non_image_bytes. Use the
+    // lowest effective DPI so the projection never underestimates the bytes.
+    let projected_scale = ((target.saturating_sub(analysis.non_image_bytes).max(1) as f64)
+        / analysis.image_bytes.max(1) as f64)
+        .sqrt() as f32;
+    let starting_dpi = (min_dpi * projected_scale).clamp(floor_dpi, max_dpi);
+
+    // Tier 1 rewrites image streams in place, so every DPI probe starts from a
+    // fresh clone of the tier-0 baseline.
+    let probe = |dpi: f32| -> Result<(usize, Vec<u8>), SearchError> {
+        if cancel.is_cancelled() {
+            return Err(SearchError::Probe(anyhow::anyhow!(
+                "cancelled during DPI search"
+            )));
+        }
+        let mut trial = doc.clone();
+        tier1(
+            &mut trial,
+            &analysis,
+            &Tier1Cfg {
+                target_dpi: dpi,
+                quality: policy.q_floor,
+            },
+        )
+        .map_err(|e| SearchError::Probe(e.context(format!("tier 1 at {dpi} dpi"))))?;
+        let encoded = save_pdf(&mut trial).map_err(SearchError::Probe)?;
+        Ok((encoded.len(), encoded))
+    };
+
+    let (first_len, first_bytes) = probe(starting_dpi)?;
+    let mut smallest = (starting_dpi, first_len);
+    let mut best = if first_len as u64 <= target {
+        Some((starting_dpi, first_bytes))
+    } else {
+        None
+    };
+
+    if best.is_none() && starting_dpi > floor_dpi {
+        let (mut lo, mut hi) = (floor_dpi, starting_dpi); // hi does not fit
+        for _ in 0..MAX_BISECTION_PROBES {
+            let mid = (lo as f64 * hi as f64).sqrt() as f32;
+            if mid <= lo || mid >= hi {
+                break;
+            }
+            let (len, bytes) = probe(mid)?;
+            if mid < smallest.0 {
+                smallest = (mid, len);
+            }
+            if len as u64 <= target {
+                best = Some((mid, bytes));
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+    }
+
+    let Some((mut dpi, mut bytes)) = best else {
+        return Err(SearchError::Infeasible {
+            min_achievable: smallest.1,
+        });
+    };
+    // Spend leftover budget on the only remaining quality lever: a higher DPI,
+    // capped at native resolution (tier 1 never upscales).
+    for _ in 0..MAX_UPWARD_NUDGES {
+        let next = (dpi * 1.15).min(max_dpi);
+        if next <= dpi {
+            break;
+        }
+        let (candidate_len, candidate_bytes) = probe(next)?;
+        if candidate_len as u64 <= target {
+            dpi = next;
+            bytes = candidate_bytes;
+        } else {
+            break;
+        }
+    }
+    Ok(PdfOutcome {
+        bytes,
+        params: Params {
+            tier: Some(1),
+            quality: Some(policy.q_floor),
+            dpi: Some(dpi.round() as u32),
+            scale: Some((dpi / min_dpi).min(1.0)),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exec::CancelToken;
+    use crate::policy::{policy_for, Class};
+    use crate::search::SearchError;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    /// Real page-tree count, not a raw `/Page` token scan.
+    fn pdf_page_count(bytes: &[u8]) -> u32 {
+        lopdf::Document::load_mem(bytes).unwrap().get_pages().len() as u32
+    }
+
+    fn extracted_text(doc: &lopdf::Document) -> Vec<u8> {
+        let mut out = Vec::new();
+        for page_id in doc.page_iter() {
+            let Ok(bytes) = doc.get_page_content(page_id) else {
+                continue;
+            };
+            let Ok(content) = lopdf::content::Content::decode(&bytes) else {
+                continue;
+            };
+            for op in &content.operations {
+                match op.operator.as_str() {
+                    "Tj" => {
+                        if let Some(s) = op.operands.first().and_then(|o| o.as_str().ok()) {
+                            out.extend_from_slice(s);
+                        }
+                    }
+                    "TJ" => {
+                        if let Some(arr) = op.operands.first().and_then(|o| o.as_array().ok()) {
+                            for item in arr {
+                                if let Ok(s) = item.as_str() {
+                                    out.extend_from_slice(s);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn hits_the_target_on_a_scanned_pdf_without_losing_pages() {
+        let src = std::fs::read(fixture("scanned.pdf")).unwrap();
+        let out = compress_pdf(
+            &src,
+            500_000,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(out.bytes.len() <= 500_000);
+        assert_eq!(pdf_page_count(&out.bytes), 12);
+        assert_eq!(out.params.tier, Some(1));
+    }
+
+    #[test]
+    fn tier0_alone_is_used_when_it_already_fits() {
+        let src = std::fs::read(fixture("thesis.pdf")).unwrap();
+        let target = src.len() as u64;
+        let out = compress_pdf(
+            &src,
+            target,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(out.params.tier, Some(0));
+    }
+
+    #[test]
+    fn reports_unreachable_instead_of_overrunning() {
+        let src = std::fs::read(fixture("scanned.pdf")).unwrap();
+        match compress_pdf(
+            &src,
+            20_000,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        ) {
+            Err(SearchError::Infeasible { min_achievable }) => {
+                assert!(min_achievable > 20_000);
+            }
+            other => panic!("expected Infeasible, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn encrypted_input_fails_explicitly_without_a_password() {
+        let src = std::fs::read(fixture("encrypted.pdf")).unwrap();
+        let err = compress_pdf(
+            &src,
+            10_000,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+        let SearchError::Probe(err) = err else {
+            panic!("expected an explicit probe error, got {err:?}");
+        };
+        let msg = format!("{err:#}").to_lowercase();
+        assert!(
+            msg.contains("encrypted") || msg.contains("password"),
+            "unexpected error: {msg}"
+        );
+    }
+
+    /// lopdf 0.37 only emits object streams at save time; the final save must
+    /// opt in explicitly (Task 16 deferral).
+    #[test]
+    fn final_save_emits_object_streams() {
+        let src = std::fs::read(fixture("scanned.pdf")).unwrap();
+        let out = compress_pdf(
+            &src,
+            500_000,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(
+            out.bytes.windows(7).any(|w| w == b"/ObjStm"),
+            "final save did not emit an object stream"
+        );
+        assert_eq!(pdf_page_count(&out.bytes), 12);
+    }
+
+    /// Task 17 review: decoded text and page count must be invariant through
+    /// tier 1 *and* the final object-stream save/reload.
+    #[test]
+    fn text_and_pages_survive_the_full_search_and_save() {
+        let src = std::fs::read(fixture("thesis.pdf")).unwrap();
+        let text_before = extracted_text(&lopdf::Document::load_mem(&src).unwrap());
+        assert!(!text_before.is_empty(), "fixture has no text");
+        let out = compress_pdf(
+            &src,
+            9_000,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(out.bytes.len() <= 9_000);
+        assert_eq!(out.params.tier, Some(1));
+        let reloaded = lopdf::Document::load_mem(&out.bytes).unwrap();
+        assert_eq!(reloaded.get_pages().len(), 2);
+        assert_eq!(extracted_text(&reloaded), text_before);
+        assert!(analyse(&reloaded).has_text);
+    }
+
+    #[test]
+    fn cancellation_between_tiers_stops_the_search() {
+        let src = std::fs::read(fixture("scanned.pdf")).unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(compress_pdf(&src, 500_000, &policy_for(Class::Document), &cancel).is_err());
+    }
+}

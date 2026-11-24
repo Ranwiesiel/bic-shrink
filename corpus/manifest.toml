@@ -1,15 +1,17 @@
 # Golden corpus manifest (hand-written, not generated).
 #
 # Each entry is an assertion about what *should* happen for that fixture, with
-# expected values hand-checked against the report from `bic --json`. PDF cases
-# are deliberately absent: PDF support lands in Tasks 15–20, and the image-only
-# corpus must not gain skip-if-PDF logic or weakened assertions. `expect_pages`
-# stays in the schema for Task 20 to populate when PDF fixtures arrive.
+# expected values hand-checked against the report from `bic --json`. The PDF
+# cases below assert real page-tree counts and the §7.5 warnings; an image-only
+# corpus must not gain skip-if-PDF logic or weakened assertions. Their byte
+# ceilings were hand-checked from `bic --json` under the committed Cargo.lock:
+# scanned converges at 66 dpi/q70 (364987 B), thesis at native dpi/q70 (8054 B),
+# and the two small one-page PDFs stop at tier 0 (523 B / 706 B).
 #
 # `expect_max_bytes` is the certified output size for the fixture at its
-# target: output must never grow past it. All current cases land at scale 1.0
-# (the encoders are deterministic under the committed Cargo.lock), so these
-# are stable ceilings rather than recorded noise.
+# target: output must never grow past it. Image cases land at scale 1.0; the
+# scanned PDF converges below native DPI. All encoders are deterministic under
+# the committed Cargo.lock, so these are stable ceilings, not recorded noise.
 
 [[case]]
 file = "screenshot.png"
@@ -108,4 +110,57 @@ file = "long/segment00-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment01-xxxxxxxx
 target = "10kb"
 expect_reached = true
 expect_max_bytes = 73
+expect_warnings = []
+
+# 12 scanned pages at 100 dpi: tier 0 cannot reach 500 KB, tier 1's DPI search
+# downsampled well below native and preserves all 12 pages.
+[[case]]
+file = "scanned.pdf"
+target = "500kb"
+expect_reached = true
+expect_max_bytes = 364987
+expect_pages = 12
+expect_warnings = []
+
+# Text + one figure: tier 0 alone already fits the original size.
+[[case]]
+file = "thesis.pdf"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 8054
+expect_pages = 2
+expect_warnings = []
+
+# One-page AcroForm; tier 0 must keep the field tree and the page reachable.
+[[case]]
+file = "form.pdf"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 523
+expect_pages = 1
+expect_warnings = []
+
+# Rewriting bytes invalidates an existing digital signature (spec §7.5).
+[[case]]
+file = "signed.pdf"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 706
+expect_pages = 1
+expect_warnings = ["signature_invalidated"]
+
+# No password is available: a hard failure with the explicit §7.5 warning,
+# not a silent output. No output file, so no page assertion.
+[[case]]
+file = "encrypted.pdf"
+target = "10kb"
+expect_reached = false
+expect_warnings = ["encrypted"]
+
+# PDF magic bytes but no parseable document: a hard failure. The warning
+# vocabulary has no "corrupt PDF" variant (same as corrupt.png), so none.
+[[case]]
+file = "corrupt.pdf"
+target = "10kb"
+expect_reached = false
 expect_warnings = []

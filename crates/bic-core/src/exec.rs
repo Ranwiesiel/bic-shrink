@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 use crate::image::png::PngRung;
 use crate::image::{decode, encode_png, flatten_on_white, ladder, Decoded, ImageProbe};
 use crate::output::{is_writable_dir, write_atomic, NameAllocator};
+use crate::pdf::compress_pdf;
 use crate::policy::{classify, policy_for, policy_lower, Class, Policy};
 use crate::probe::{probe_bytes, Kind};
 use crate::report::{FileReport, JobReport, Params, PolicyChoice, Status, Warning, SCHEMA};
@@ -288,6 +289,7 @@ fn process_file(
     index: usize,
     opts: &JobOptions,
     allocator: &mut NameAllocator,
+    cancel: &CancelToken,
     on: &mut dyn FnMut(Progress),
 ) -> FileReport {
     on(Progress::Stage {
@@ -340,10 +342,18 @@ fn process_file(
             );
         }
 
-        let (encoded, q, scale) = match probe.kind {
+        let (encoded, params) = match probe.kind {
             Kind::Jpeg | Kind::WebP => {
                 let mut encoder = ImageProbe::new(&bytes)?.with_subsampling(policy.subsampling);
-                compress(&mut encoder, opts.target, &cfg, index, on)?
+                let (encoded, q, scale) = compress(&mut encoder, opts.target, &cfg, index, on)?;
+                (
+                    encoded,
+                    Params {
+                        quality: Some(q),
+                        scale: Some(scale),
+                        ..Params::default()
+                    },
+                )
             }
             Kind::Png => {
                 let pixels = decoded
@@ -360,16 +370,42 @@ fn process_file(
                     ..cfg
                 };
                 let mut encoder = PngProbe::new(pixels, class, scale_floor);
-                compress(&mut encoder, opts.target, &png_cfg, index, on)?
+                let (encoded, q, scale) = compress(&mut encoder, opts.target, &png_cfg, index, on)?;
+                (
+                    encoded,
+                    Params {
+                        quality: Some(q),
+                        scale: Some(scale),
+                        ..Params::default()
+                    },
+                )
             }
             Kind::Pdf => {
-                // Explicit M0 failure (controller ruling 24); Task 20 replaces
-                // this branch with the real PDF engine. Never a silent skip.
-                report.warnings.push(Warning::UnsupportedFormat);
-                return Err(anyhow::anyhow!(
-                    "PDF compression is not implemented until Tasks 15–20"
-                )
-                .into());
+                // Rewriting a signed PDF invalidates its signature even though
+                // the bytes stay valid; surface that *before* starting the job
+                // so a CLI/GUI consumer can warn (spec §7.5).
+                if probe.signed {
+                    report.warnings.push(Warning::SignatureInvalidated);
+                }
+                if probe.encrypted {
+                    report.warnings.push(Warning::Encrypted);
+                }
+                on(Progress::Stage {
+                    index,
+                    stage: StageName::Searching,
+                });
+                let outcome = match compress_pdf(&bytes, opts.target, &policy, cancel) {
+                    Ok(outcome) => outcome,
+                    Err(SearchError::Infeasible { min_achievable }) => {
+                        return Err(JobError::Infeasible { min_achievable });
+                    }
+                    Err(SearchError::Probe(_)) => return Err(JobError::Other),
+                };
+                on(Progress::Stage {
+                    index,
+                    stage: StageName::Encoding,
+                });
+                (outcome.bytes, outcome.params)
             }
             Kind::Unsupported => {
                 report.warnings.push(Warning::UnsupportedFormat);
@@ -396,8 +432,7 @@ fn process_file(
         report.status = Status::Ok;
         report.out_bytes = Some(written);
         report.reached = written <= opts.target;
-        report.params.quality = Some(q);
-        report.params.scale = Some(scale);
+        report.params = params;
         Ok(())
     })();
 
@@ -439,7 +474,7 @@ pub fn run(
             files.push(report);
             continue;
         }
-        let report = process_file(input, index, opts, &mut allocator, on);
+        let report = process_file(input, index, opts, &mut allocator, cancel, on);
         on(Progress::FileFinished {
             index,
             report: report.clone(),
@@ -512,7 +547,10 @@ mod tests {
             &mut |_| {},
         );
         assert_eq!(rep.files[0].status, Status::Failed);
-        assert!(rep.files[0].warnings.contains(&Warning::UnsupportedFormat));
+        // PDF is now a supported format: an unparseable PDF is a hard failure,
+        // not an "unsupported format" warning. The vocabulary has no "corrupt
+        // PDF" variant, matching the corpus's corrupt.png case.
+        assert!(rep.files[0].warnings.is_empty());
         assert_eq!(rep.files[1].status, Status::Ok);
     }
 
@@ -667,5 +705,84 @@ mod tests {
         assert_eq!(rep.files[0].status, Status::Unreachable);
         assert!(rep.files[0].min_achievable_bytes.unwrap() > 1);
         assert!(rep.files[0].output.is_none());
+    }
+
+    #[test]
+    fn pdf_input_is_compressed_and_reported_as_a_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("scanned.pdf");
+        std::fs::copy(fixture("scanned.pdf"), &src).unwrap();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 500_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        let file = &rep.files[0];
+        assert_eq!(file.status, Status::Ok, "unexpected report: {file:?}");
+        assert!(file.reached);
+        assert!(file.out_bytes.unwrap() <= 500_000);
+        assert_eq!(file.params.tier, Some(1));
+        let out = dir.path().join("scanned-compressed.pdf");
+        let bytes = std::fs::read(&out).unwrap();
+        assert_eq!(sniff(&bytes), Kind::Pdf);
+        assert_eq!(
+            lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
+            12
+        );
+    }
+
+    #[test]
+    fn signed_pdf_surfaces_the_signature_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("signed.pdf");
+        std::fs::copy(fixture("signed.pdf"), &src).unwrap();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 10_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        let file = &rep.files[0];
+        assert_eq!(file.status, Status::Ok, "unexpected report: {file:?}");
+        assert!(
+            file.warnings.contains(&Warning::SignatureInvalidated),
+            "signed PDF must warn: {file:?}"
+        );
+    }
+
+    #[test]
+    fn encrypted_pdf_fails_clearly_and_surfaces_the_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("encrypted.pdf");
+        std::fs::copy(fixture("encrypted.pdf"), &src).unwrap();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 10_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        let file = &rep.files[0];
+        assert_eq!(file.status, Status::Failed);
+        assert!(file.output.is_none());
+        assert!(
+            file.warnings.contains(&Warning::Encrypted),
+            "encrypted PDF must warn: {file:?}"
+        );
     }
 }
