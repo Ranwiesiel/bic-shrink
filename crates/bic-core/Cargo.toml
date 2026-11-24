@@ -10,6 +10,9 @@ exif = { workspace = true }
 fast_image_resize = { workspace = true }
 image = { workspace = true }
 imagequant = { workspace = true }
+# `wasm_js` selects getrandom's pure-JS backend on wasm32-unknown-unknown;
+# without it lopdf's random-password support fails the wasm purity gate.
+lopdf = { workspace = true, features = ["wasm_js"] }
 png = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 time = { workspace = true }

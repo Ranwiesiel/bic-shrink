@@ -60,9 +60,17 @@ pub fn probe_bytes(bytes: &[u8]) -> anyhow::Result<Probe> {
             probe.width = width;
             probe.height = height;
         }
-        // PDF page count and MediaBox are filled in Task 15; until then the
-        // probe deliberately reports pages: None and a zero-sized page.
-        Kind::Pdf | Kind::Unsupported => {}
+        Kind::Pdf => {
+            // Sniffing must stay tolerant: a truncated PDF is still a PDF,
+            // and exec.rs reports it through the normal failure path.
+            if let Ok(doc) = lopdf::Document::load_mem(bytes) {
+                let pdf = crate::pdf::analyse::analyse(&doc);
+                probe.pages = Some(pdf.page_count);
+                probe.encrypted = pdf.encrypted;
+                probe.signed = pdf.signed;
+            }
+        }
+        Kind::Unsupported => {}
     }
 
     probe.animated = match kind {
@@ -121,5 +129,30 @@ mod tests {
     fn webp_probe_detects_animation() {
         let p = probe_bytes(include_bytes!("../tests/fixtures/anim.webp")).unwrap();
         assert!(p.animated);
+    }
+
+    #[test]
+    fn pdf_probe_reports_pages_encryption_and_signature() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures");
+
+        let scanned = probe_bytes(&std::fs::read(dir.join("scanned.pdf")).unwrap()).unwrap();
+        assert_eq!(scanned.kind, Kind::Pdf);
+        assert_eq!(scanned.pages, Some(12));
+        assert!(!scanned.encrypted);
+        assert!(!scanned.signed);
+
+        let signed = probe_bytes(&std::fs::read(dir.join("signed.pdf")).unwrap()).unwrap();
+        assert!(signed.signed);
+
+        let encrypted = probe_bytes(&std::fs::read(dir.join("encrypted.pdf")).unwrap()).unwrap();
+        assert_eq!(encrypted.pages, Some(1));
+        assert!(encrypted.encrypted);
+
+        // A malformed PDF must not make probing fail outright.
+        let broken = probe_bytes(b"%PDF-1.7 garbage").unwrap();
+        assert_eq!(broken.kind, Kind::Pdf);
+        assert_eq!(broken.pages, None);
     }
 }
