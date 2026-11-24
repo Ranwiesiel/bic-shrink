@@ -368,7 +368,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-`policy_for`/`policy_lower` are literal tables — copy the values from Global Constraints. `classify`: `Kind::Pdf` → `Document` unconditionally; the pixel path calls the shared `is_graphic_like`. Otherwise, if `exif_make.is_some()` → `Photo`. Else if pixels present: count distinct colours on a 64×64 downsample; `< 50_000` distinct **and** mean saturation `< 0.15` → `Document`, else `Photo`. If pixels absent, use `Document` (the safe failure mode per spec §7.3).
+`policy_for`/`policy_lower` are literal tables — copy the values from Global Constraints. `classify`: `Kind::Pdf` → `Document` unconditionally; the pixel path calls the shared `is_graphic_like`. Otherwise, if `exif_make.is_some()` → `Photo`. Else if pixels present: count distinct colours on a 256×256 nearest-neighbour spatial sample; `< 50_000` distinct **and** mean saturation `< 0.15` → `Document`, else `Photo`. If pixels absent, use `Document` (the safe failure mode per spec §7.3).
 
 - [ ] **Step 4: Run to verify it passes**
 
@@ -760,7 +760,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-Lossless rung: `oxipng::optimize_from_memory` with `Opt::from_preset(2)` and no interlace. Palette rung: `imagequant::new()` → `set_max_colors(n)` → `quantize` → build an `image::codecs::png::PngEncoder` with `ColorType::Rgba8` replaced by an indexed write via `image::ImageBuffer` + `PngEncoder` palette API; then run `oxipng` over the result. `is_graphic_like`: distinct colours on a 64×64 downsample `< 50_000` and mean saturation `< 0.15` (call `policy::is_graphic_like`, which is defined in Task 4 — do not duplicate the predicate).
+Lossless rung: `oxipng::optimize_from_memory` with `Opt::from_preset(2)` and no interlace. Palette rung: `imagequant::new()` → `set_max_colors(n)` → `quantize` → build an `image::codecs::png::PngEncoder` with `ColorType::Rgba8` replaced by an indexed write via `image::ImageBuffer` + `PngEncoder` palette API; then run `oxipng` over the result. `is_graphic_like`: distinct colours on a 256×256 nearest-neighbour sample `< 50_000` and mean saturation `< 0.15` (call `policy::is_graphic_like`, which is defined in Task 4 — do not duplicate the predicate).
 
 - [ ] **Step 4: Run to verify it passes**
 
