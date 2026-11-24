@@ -1,6 +1,7 @@
 pub mod analyse;
 pub mod tier0;
 pub mod tier1;
+pub mod tier2;
 
 pub use analyse::{ImageXObject, PdfAnalysis};
 
@@ -15,6 +16,7 @@ use crate::search::SearchError;
 use self::analyse::analyse;
 use self::tier0::tier0;
 use self::tier1::{tier1, Tier1Cfg};
+use self::tier2::{gs_available, tier2};
 
 /// The bytes and the reported parameters of a successful PDF search.
 #[derive(Debug, Clone)]
@@ -26,6 +28,9 @@ pub struct PdfOutcome {
 /// Number of downward DPI probes and upward quality nudges after tier 0.
 const MAX_BISECTION_PROBES: usize = 4;
 const MAX_UPWARD_NUDGES: usize = 2;
+/// Conservative resolution for the optional Ghostscript attempt when image
+/// analysis yields no usable DPI (e.g. a vector-only PDF).
+const TIER2_DEFAULT_DPI: u32 = 150;
 
 /// lopdf 0.37 only emits object streams through `save_with_options`, so the
 /// final save (not tier 0 itself) opts in here. Level 6 actually compresses the
@@ -40,6 +45,36 @@ fn save_pdf(doc: &mut Document) -> anyhow::Result<Vec<u8>> {
     doc.save_with_options(&mut out, options)
         .context("serialising PDF")?;
     Ok(out)
+}
+
+/// Final attempt when tiers 0/1 cannot reach the target. Ghostscript is an
+/// optional accelerator (decision D2): if it is absent, cancelled, fails or
+/// produces something still too large, the caller's original `Infeasible` is
+/// preserved verbatim so the engine behaves exactly as it did before tier 2.
+fn tier2_last_resort(
+    bytes: &[u8],
+    target: u64,
+    min_achievable: usize,
+    dpi: u32,
+    quality: u8,
+    cancel: &CancelToken,
+) -> Result<PdfOutcome, SearchError> {
+    let infeasible = || SearchError::Infeasible { min_achievable };
+    if cancel.is_cancelled() || gs_available().is_none() {
+        return Err(infeasible());
+    }
+    match tier2(bytes, dpi, quality) {
+        Ok(out) if out.len() as u64 <= target => Ok(PdfOutcome {
+            bytes: out,
+            params: Params {
+                tier: Some(2),
+                quality: Some(quality),
+                dpi: Some(dpi),
+                ..Params::default()
+            },
+        }),
+        _ => Err(infeasible()),
+    }
 }
 
 /// Tier 0 → tier 1 with a bounded DPI search. No tier ever rasterises a page;
@@ -81,9 +116,14 @@ pub fn compress_pdf(
         )));
     }
     if analysis.images.is_empty() || analysis.image_bytes == 0 {
-        return Err(SearchError::Infeasible {
-            min_achievable: baseline.len(),
-        });
+        return tier2_last_resort(
+            bytes,
+            target,
+            baseline.len(),
+            TIER2_DEFAULT_DPI,
+            policy.q_floor,
+            cancel,
+        );
     }
 
     let max_dpi = analysis
@@ -98,9 +138,14 @@ pub fn compress_pdf(
         .filter(|dpi| *dpi > 0.0 && dpi.is_finite())
         .fold(f32::MAX, f32::min);
     if !min_dpi.is_finite() || min_dpi <= 0.0 {
-        return Err(SearchError::Infeasible {
-            min_achievable: baseline.len(),
-        });
+        return tier2_last_resort(
+            bytes,
+            target,
+            baseline.len(),
+            TIER2_DEFAULT_DPI,
+            policy.q_floor,
+            cancel,
+        );
     }
     // The policy's resolution floor is a fraction of native effective DPI.
     let floor_dpi = min_dpi * policy.s_floor.max(0.01);
@@ -162,9 +207,10 @@ pub fn compress_pdf(
     }
 
     let Some((mut dpi, mut bytes)) = best else {
-        return Err(SearchError::Infeasible {
-            min_achievable: smallest.1,
-        });
+        // The cheapest point the pure-Rust search is allowed to try is the
+        // policy resolution floor; offer that to Ghostscript as a last resort.
+        let floor = floor_dpi.round().max(1.0) as u32;
+        return tier2_last_resort(bytes, target, smallest.1, floor, policy.q_floor, cancel);
     };
     // Spend leftover budget on the only remaining quality lever: a higher DPI,
     // capped at native resolution (tier 1 never upscales).
