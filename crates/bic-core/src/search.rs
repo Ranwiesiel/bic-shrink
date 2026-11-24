@@ -44,18 +44,18 @@ pub fn budget(target: u64, cfg: &SearchCfg) -> usize {
 
 /// Maximise `q` at full scale subject to the headroom-adjusted budget.
 ///
-/// The second argument is the raw per-file target, so headroom is subtracted
-/// before any probe is compared against it. Steps 2–5 of spec §6.2 (resolution fallback,
-/// headroom recovery, verification) belong to the next task; until then a
-/// target that cannot fit `q_lo` at `s = 1` is reported as infeasible.
+/// `target` is the raw user target; headroom from `budget()` is applied internally — callers must NOT pre-subtract.
+///
+/// Steps 2–5 of spec §6.2 (resolution fallback, headroom recovery, verification)
+/// belong to the next task; until then a target that cannot fit `q_lo` at
+/// `s = 1` is reported as infeasible.
 pub fn converge(
     probe: &mut dyn SizeProbe,
-    budget: usize,
+    target: usize,
     cfg: &SearchCfg,
 ) -> Result<Outcome, SearchError> {
-    // `budget` is the raw per-file target: callers (and the synthetic tests)
-    // pass it directly, so headroom is subtracted here before any comparison.
-    let budget = crate::search::budget(budget as u64, cfg);
+    // Apply headroom exactly once, here — never at the call site.
+    let budget = crate::search::budget(target as u64, cfg);
 
     // Feasibility first: the cheapest possible probe.
     let min_achievable = probe.size(cfg.q_lo, cfg.s_lo)?;
@@ -144,5 +144,37 @@ mod tests {
         };
         let out = converge(&mut m, 2_000_000_000, &cfg()).unwrap();
         assert!(out.q >= 60);
+    }
+
+    /// Guards the contract: the caller passes the raw target and `converge`
+    /// applies headroom once. Pre-subtracting would silently cost another 2%.
+    #[test]
+    fn headroom_is_applied_exactly_once() {
+        let target = 3_000_000_000u64;
+        let c = cfg();
+        let cap = budget(target, &c);
+        assert!(
+            cap < target as usize,
+            "the headroom slice must be observable"
+        );
+
+        let mut m = Model {
+            w: 2000,
+            h: 2000,
+            k: 1.0,
+        };
+        let out = converge(&mut m, target as usize, &c).unwrap();
+        assert!(out.bytes <= cap);
+        assert!(m.size(out.q, out.scale).unwrap() <= cap);
+
+        // A caller that pre-subtracts gets a second headroom slice removed.
+        let mut m2 = Model {
+            w: 2000,
+            h: 2000,
+            k: 1.0,
+        };
+        let pre_subtracted = converge(&mut m2, cap, &c).unwrap();
+        assert!(pre_subtracted.q < out.q);
+        assert!(pre_subtracted.bytes < out.bytes);
     }
 }
