@@ -25,6 +25,10 @@ pub struct InlineRef {
     pub data_end: usize,
     /// `""` for uncompressed data, otherwise the inline image's data filter.
     pub data_filter: String,
+    /// Resources visible where the inline image is painted (own + inherited,
+    /// or the caller's for a Form). Used when registering the replacement so
+    /// an owner with no own `/Resources` does not lose inherited fonts.
+    pub effective_resources: Dictionary,
 }
 
 /// One image XObject found in the document.
@@ -138,19 +142,43 @@ pub fn analyse(doc: &Document) -> PdfAnalysis {
     }
 }
 
-/// Merge the page's own resources with the inherited ones (own wins).
+/// Merge a page's resources with every ancestor's, nearest wins.
+///
+/// lopdf's `get_page_resources` only follows *indirect* `/Resources` on
+/// ancestors, so a direct resource dictionary on `/Pages` would otherwise be
+/// missed and later shadowed by the replacement XObject's registration.
 fn page_resources(doc: &Document, page_id: ObjectId) -> Dictionary {
-    let (own, inherited_ids) = doc
-        .get_page_resources(page_id)
-        .unwrap_or((None, Vec::new()));
-    let mut merged = Dictionary::new();
-    for id in inherited_ids {
-        if let Ok(resources) = doc.get_object(id).and_then(Object::as_dict) {
-            merge_dict(&mut merged, resources);
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = Some(page_id);
+    while let Some(id) = current {
+        if !seen.insert(id) {
+            break;
         }
+        let Ok(node) = doc.get_object(id).and_then(Object::as_dict) else {
+            break;
+        };
+        let own = node
+            .get(b"Resources")
+            .ok()
+            .and_then(|resources| match resources {
+                Object::Dictionary(dict) => Some(dict.clone()),
+                Object::Reference(ref_id) => doc
+                    .get_object(*ref_id)
+                    .and_then(Object::as_dict)
+                    .ok()
+                    .cloned(),
+                _ => None,
+            });
+        chain.push(own);
+        current = node
+            .get(b"Parent")
+            .ok()
+            .and_then(|parent| parent.as_reference().ok());
     }
-    if let Some(own) = own {
-        merge_dict(&mut merged, &own);
+    let mut merged = Dictionary::new();
+    for resources in chain.iter().rev().flatten() {
+        merge_dict(&mut merged, resources);
     }
     merged
 }
@@ -258,6 +286,7 @@ fn walk_content(
                 data_start: span.data_start,
                 data_end: span.data_end,
                 data_filter: String::from_utf8_lossy(&span.filter).into_owned(),
+                effective_resources: resources.clone(),
             }),
         });
     }
@@ -725,7 +754,7 @@ pub(crate) fn scan_inline_images(content: &[u8]) -> Result<Vec<InlineSpan>, Inli
                     }
                     _ => unsupported = Some("non-name /F".to_string()),
                 },
-                b"/IM" | b"/ImageMask" | b"/D" | b"/Decode" => {
+                b"/IM" | b"/ImageMask" | b"/D" | b"/Decode" | b"/DP" | b"/DecodeParms" => {
                     unsupported = Some(format!(
                         "/{} on an inline image",
                         String::from_utf8_lossy(&entry.text[1..])

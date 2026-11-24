@@ -216,19 +216,48 @@ fn rewrite_inline_images(
         anyhow::bail!("{reason}");
     }
 
-    let mut by_stream: HashMap<(u32, u16), Vec<&crate::pdf::analyse::ImageXObject>> =
-        HashMap::new();
+    // Several pages can share one /Contents stream, and a Form can be reached
+    // from several callers. Analysis records one inline image per owner, but
+    // the bytes exist once: dedupe by (stream, span) and keep every owner so the
+    // single replacement is registered everywhere it must be visible.
+    struct SpanGroup<'a> {
+        image: &'a crate::pdf::analyse::ImageXObject,
+        owners: Vec<(ObjectId, Dictionary)>,
+    }
+    let mut groups: HashMap<((u32, u16), usize), SpanGroup<'_>> = HashMap::new();
     for image in &analysis.images {
-        if image.filter == "inline" {
-            let inline = image
-                .inline
-                .as_ref()
-                .context("inline image has no stream span")?;
-            by_stream.entry(inline.stream_id).or_default().push(image);
+        if image.filter != "inline" {
+            continue;
+        }
+        let inline = image
+            .inline
+            .as_ref()
+            .context("inline image has no stream span")?;
+        let key = (inline.stream_id, inline.span_start);
+        let owner = (
+            (inline.resources_owner.0, inline.resources_owner.1),
+            inline.effective_resources.clone(),
+        );
+        if let Some(group) = groups.get_mut(&key) {
+            if !group.owners.iter().any(|(id, _)| *id == owner.0) {
+                group.owners.push(owner);
+            }
+        } else {
+            groups.insert(
+                key,
+                SpanGroup {
+                    image,
+                    owners: vec![owner],
+                },
+            );
         }
     }
+    let mut by_stream: HashMap<(u32, u16), Vec<SpanGroup<'_>>> = HashMap::new();
+    for (key, group) in groups {
+        by_stream.entry(key.0).or_default().push(group);
+    }
 
-    for (stream_id, mut images) in by_stream {
+    for (stream_id, mut groups) in by_stream {
         let original = doc
             .get_object(stream_id)
             .with_context(|| format!("missing inline image stream {stream_id:?}"))?
@@ -237,11 +266,19 @@ fn rewrite_inline_images(
             .content
             .clone();
         // Replace from the end so earlier byte offsets stay valid.
-        images.sort_by_key(|image| {
-            std::cmp::Reverse(image.inline.as_ref().map(|r| r.span_start).unwrap_or(0))
+        groups.sort_by_key(|group| {
+            std::cmp::Reverse(
+                group
+                    .image
+                    .inline
+                    .as_ref()
+                    .map(|r| r.span_start)
+                    .unwrap_or(0),
+            )
         });
         let mut patched = original.clone();
-        for image in images {
+        for group in groups {
+            let image = group.image;
             let inline = image.inline.as_ref().context("inline image has no span")?;
             let data_filter = inline.data_filter.as_str();
             let raw = match data_filter {
@@ -306,15 +343,14 @@ fn rewrite_inline_images(
             let encoded_len = encoded.len();
             let new_id = add_image_object(doc, &resized, encoded);
             let name = format!("ImI{}", new_id.0);
-            add_xobject_to_resource(
-                doc,
-                (inline.resources_owner.0, inline.resources_owner.1),
-                name.as_bytes(),
-                new_id,
-            )?;
+            for (owner, effective_resources) in &group.owners {
+                add_xobject_to_resource(doc, *owner, name.as_bytes(), new_id, effective_resources)?;
+            }
 
-            let replacement =
-                format!(" q {} 0 0 {} 0 0 cm /{} Do Q ", resized.w, resized.h, name).into_bytes();
+            // Inline images and image XObjects both paint the unit square; the
+            // CTM at the BI site already carries the physical size. Adding an
+            // extra W/H scale would compound it and enlarge the image by W*H.
+            let replacement = format!(" q 1 0 0 1 0 0 cm /{} Do Q ", name).into_bytes();
             patched.splice(inline.span_start..inline.span_end, replacement);
             stats.bytes_before = stats
                 .bytes_before
@@ -394,6 +430,7 @@ fn add_xobject_to_resource(
     owner: ObjectId,
     name: &[u8],
     image_id: ObjectId,
+    effective_resources: &Dictionary,
 ) -> anyhow::Result<()> {
     let (mut resources, resources_target) = {
         let owner_obj = doc
@@ -408,7 +445,10 @@ fn add_xobject_to_resource(
                 DictTarget::Reference(*id),
             ),
             Ok(Object::Dictionary(dict)) => (dict.clone(), DictTarget::Inline),
-            Err(_) => (Dictionary::new(), DictTarget::Inline),
+            // No own /Resources: start from the resources that were actually
+            // in scope for this inline image instead of an empty dictionary.
+            // Otherwise inherited fonts and sibling XObjects would be shadowed.
+            Err(_) => (effective_resources.clone(), DictTarget::Inline),
             _ => anyhow::bail!("/Resources is not a dictionary"),
         }
     };
@@ -1775,6 +1815,268 @@ mod tests {
         assert_eq!(image.dict.get(b"Width").unwrap().as_i64().unwrap(), 200);
         assert_eq!(image.dict.get(b"Height").unwrap().as_i64().unwrap(), 100);
         assert!(!image.content.is_empty());
+    }
+
+    /// CTM scale axes (a, b, c, d) at the end of a content prefix. The painted
+    /// bbox of a unit-square image is exactly these axes.
+    fn ctm_at(prefix: &[u8]) -> [f32; 4] {
+        let parsed = lopdf::content::Content::decode(prefix).unwrap();
+        let mut stack = vec![[1.0f32, 0.0, 0.0, 1.0]];
+        for op in &parsed.operations {
+            match op.operator.as_str() {
+                "q" => stack.push(*stack.last().unwrap()),
+                "Q" => {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                }
+                "cm" if op.operands.len() >= 6 => {
+                    let v: Vec<f32> = op
+                        .operands
+                        .iter()
+                        .take(6)
+                        .map(|operand| operand.as_float().unwrap())
+                        .collect();
+                    let top = stack.last_mut().unwrap();
+                    *top = [
+                        top[0] * v[0] + top[1] * v[2],
+                        top[0] * v[1] + top[1] * v[3],
+                        top[2] * v[0] + top[3] * v[2],
+                        top[2] * v[1] + top[3] * v[3],
+                    ];
+                }
+                _ => {}
+            }
+        }
+        *stack.last().unwrap()
+    }
+
+    fn tiny_inline_image(extra: &str) -> Vec<u8> {
+        let mut bytes = format!("BI /W 4 /H 4 /BPC 8 /CS /DeviceRGB{extra} ID ").into_bytes();
+        bytes.extend_from_slice(&[64u8; 4 * 4 * 3]);
+        bytes.extend_from_slice(b" EI\n");
+        bytes
+    }
+
+    /// Inline images paint the unit square, just like image XObjects. Scaling
+    /// the replacement by the pixel dimensions would enlarge a 4x4 image 16x
+    /// and compound any `cm` already in effect.
+    #[test]
+    fn inline_replacement_preserves_the_unit_square_placement() {
+        let prefix = b"q 2 0 0 3 10 20 cm ";
+        let mut form_content = prefix.to_vec();
+        form_content.extend_from_slice(&tiny_inline_image(""));
+        form_content.extend_from_slice(b"Q\n");
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", b"/Fm0 Do\n"),
+            stream_object(
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> >>",
+                &form_content,
+            ),
+        ];
+        let mut doc = lopdf::Document::load_mem(&raw_pdf(&objects)).unwrap();
+        let a = analyse(&doc);
+        assert_eq!(a.images.iter().filter(|i| i.filter == "inline").count(), 1);
+        tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+        )
+        .unwrap();
+
+        let form = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
+        let after = String::from_utf8_lossy(&form.content);
+        let do_at = after.find("/ImI").expect("replacement XObject Do");
+        let before_bbox = ctm_at(prefix);
+        let after_bbox = ctm_at(&form.content[..do_at]);
+        assert_eq!(before_bbox, [2.0, 0.0, 0.0, 3.0]);
+        assert_eq!(after_bbox, before_bbox, "painted bbox changed on rewrite");
+        assert!(
+            after.contains("1 0 0 1 0 0 cm"),
+            "replacement must be identity: {after}"
+        );
+        assert!(
+            !after.contains("4 0 0 4"),
+            "replacement must not scale by pixel dimensions: {after}"
+        );
+    }
+
+    /// A Flate inline image with /DecodeParms needs predictor reversal we do
+    /// not implement; it must error, not be decoded as unprefiltered samples.
+    #[test]
+    fn flate_inline_image_with_decodeparms_is_rejected() {
+        let mut content =
+            b"BI /W 4 /H 4 /BPC 8 /CS /DeviceGray /F /FlateDecode /DP << /Predictor 12 /Columns 4 >> ID\n".to_vec();
+        content.extend_from_slice(&deflate(&[0u8; 16]).unwrap());
+        content.extend_from_slice(b" EI\n");
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", &content),
+        ];
+        let doc = lopdf::Document::load_mem(&raw_pdf(&objects)).unwrap();
+        let a = analyse(&doc);
+        let reason = a.inline_error.expect("/DP must be rejected");
+        assert!(
+            reason.contains("DP") || reason.contains("DecodeParms"),
+            "unexpected reason: {reason}"
+        );
+    }
+
+    /// A page inheriting /Resources from /Pages must not lose its fonts when a
+    /// replacement XObject is registered on it.
+    #[test]
+    fn inherited_page_resources_survive_inline_rewrite() {
+        let mut content = b"BT /F1 12 Tf 1 1 Td (x) Tj ET\n".to_vec();
+        content.extend_from_slice(&tiny_inline_image(""));
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 5 0 R >> >> >>"
+                .to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", &content),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        let mut doc = lopdf::Document::load_mem(&raw_pdf(&objects)).unwrap();
+        let a = analyse(&doc);
+        assert!(a.has_text);
+        tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+        )
+        .unwrap();
+        let page = doc.get_object((3, 0)).unwrap().as_dict().unwrap();
+        let resources = page.get(b"Resources").unwrap().as_dict().unwrap();
+        let font = resources
+            .get(b"Font")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"F1")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        assert_eq!(font, (5, 0), "inherited font was shadowed");
+        assert!(resources.get(b"XObject").is_ok());
+    }
+
+    /// A Form without its own /Resources relies on the caller's; the rewrite
+    /// must keep those fonts reachable from the Form as well.
+    #[test]
+    fn form_without_resources_keeps_caller_fonts() {
+        let mut form_content = b"BT /F1 12 Tf 1 1 Td (x) Tj ET\n".to_vec();
+        form_content.extend_from_slice(&tiny_inline_image(""));
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", b"/Fm0 Do\n"),
+            stream_object(
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] >>",
+                &form_content,
+            ),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        let mut doc = lopdf::Document::load_mem(&raw_pdf(&objects)).unwrap();
+        let a = analyse(&doc);
+        assert!(a.has_text, "text inside a Form was not detected");
+        tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+        )
+        .unwrap();
+        let form = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
+        let resources = form.dict.get(b"Resources").unwrap().as_dict().unwrap();
+        assert_eq!(
+            resources
+                .get(b"Font")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"F1")
+                .unwrap()
+                .as_reference()
+                .unwrap(),
+            (6, 0),
+            "caller font was shadowed on the Form"
+        );
+        assert!(resources.get(b"XObject").is_ok());
+    }
+
+    /// Two pages sharing one /Contents stream yield two inline inventory rows;
+    /// tier 1 must patch the stream once and register one XObject on both pages.
+    #[test]
+    fn two_pages_sharing_a_content_stream_get_one_replacement() {
+        let mut content = b"BT /F1 12 Tf 1 1 Td (x) Tj ET\n".to_vec();
+        content.extend_from_slice(&tiny_inline_image(""));
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            stream_object(b"<< >>", &content),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        let mut doc = lopdf::Document::load_mem(&raw_pdf(&objects)).unwrap();
+        let a = analyse(&doc);
+        assert_eq!(a.images.iter().filter(|i| i.filter == "inline").count(), 2);
+        let stats = tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+        )
+        .unwrap();
+        assert_eq!(stats.images_rewritten, 1);
+        let shared = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
+        assert_eq!(
+            shared.content.windows(4).filter(|w| *w == b"/ImI").count(),
+            1,
+            "duplicate replacement in shared stream"
+        );
+        let mut refs = Vec::new();
+        for page_id in [(3, 0), (4, 0)] {
+            let page = doc.get_object(page_id).unwrap().as_dict().unwrap();
+            let xobjects = page
+                .get(b"Resources")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .get(b"XObject")
+                .unwrap()
+                .as_dict()
+                .unwrap();
+            let image_refs: Vec<ObjectId> = xobjects
+                .iter()
+                .filter_map(|(_, value)| value.as_reference().ok())
+                .collect();
+            assert_eq!(image_refs.len(), 1, "page {page_id:?} lost the image");
+            refs.push(image_refs[0]);
+        }
+        assert_eq!(refs[0], refs[1], "pages must share the single replacement");
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert_eq!(
+            lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(),
+            2
+        );
     }
 
     #[test]
