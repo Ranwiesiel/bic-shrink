@@ -1,0 +1,33 @@
+[package]
+name = "bic-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+exif = { workspace = true }
+flate2 = { workspace = true }
+fast_image_resize = { workspace = true }
+image = { workspace = true }
+imagequant = { workspace = true }
+# `wasm_js` selects getrandom's pure-JS backend on wasm32-unknown-unknown;
+# without it lopdf's random-password support fails the wasm purity gate.
+lopdf = { workspace = true, features = ["wasm_js"] }
+png = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+time = { workspace = true }
+
+# mozjpeg-sys builds native C; Cargo would run its build script on wasm even if
+# all call sites are cfg-gated. Target-scope it so the wasm purity gate holds.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+mozjpeg = { workspace = true }
+# oxipng pulls in libdeflate-sys (native C); Cargo must not run its build
+# script on wasm. The PNG encoder keeps a pure-Rust wasm path without it.
+oxipng = { workspace = true }
+# webp wraps libwebp (native C) and must not run its build script on wasm;
+# encode_webp has an explicit error-returning wasm stub instead.
+webp = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

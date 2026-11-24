@@ -1,0 +1,166 @@
+# Golden corpus manifest (hand-written, not generated).
+#
+# Each entry is an assertion about what *should* happen for that fixture, with
+# expected values hand-checked against the report from `bic --json`. The PDF
+# cases below assert real page-tree counts and the §7.5 warnings; an image-only
+# corpus must not gain skip-if-PDF logic or weakened assertions. Their byte
+# ceilings were hand-checked from `bic --json` under the committed Cargo.lock:
+# scanned converges at 66 dpi/q70 (364987 B), thesis at native dpi/q70 (8054 B),
+# and the two small one-page PDFs stop at tier 0 (523 B / 706 B).
+#
+# `expect_max_bytes` is the certified output size for the fixture at its
+# target: output must never grow past it. Image cases land at scale 1.0; the
+# scanned PDF converges below native DPI. All encoders are deterministic under
+# the committed Cargo.lock, so these are stable ceilings, not recorded noise.
+
+[[case]]
+file = "screenshot.png"
+target = "40kb"
+expect_reached = true
+expect_max_bytes = 34678
+expect_warnings = []
+
+# 12 MP (4000 x 3000), photo-like content: Classify picks the photo policy.
+# Ceiling refreshed after the JPEG encoder switched from mozjpeg's progressive
+# scan optimisation to a single sequential scan (progressive + trellis can emit
+# a symbol missing from an earlier statistics-pass Huffman table). Still q=88,
+# scale 1.0, comfortably under the 500kb target.
+[[case]]
+file = "photo.jpg"
+target = "500kb"
+expect_reached = true
+expect_max_bytes = 329759
+expect_warnings = []
+
+# Already tiny: the encoder cannot make it meaningfully smaller, and must not
+# grow it. Both the 4x4 PNG and the 2x2 alpha PNG stay well under 10 KB.
+[[case]]
+file = "tiny.png"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 73
+expect_warnings = []
+
+[[case]]
+file = "rgba.png"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 99
+expect_warnings = []
+
+# EXIF orientation 6 is applied before re-encode; CMYK is converted to RGB.
+[[case]]
+file = "orient6.jpg"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 384
+expect_warnings = []
+
+[[case]]
+file = "cmyk.jpg"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 355
+expect_warnings = []
+
+[[case]]
+file = "cmyk_cyan.jpg"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 338
+expect_warnings = []
+
+# Animated WebP: spec §10 requires animation to be detected and refused
+# explicitly in the MVP. No output, hard failure, and the frozen warning
+# vocabulary's `animated_refused` is surfaced instead of silently keeping the
+# first frame.
+[[case]]
+file = "anim.webp"
+target = "10kb"
+expect_reached = false
+expect_warnings = ["animated_refused"]
+
+# PNG magic bytes but no decodable image: a hard failure, no output, no
+# warning (the warning vocabulary has no "corrupt image" variant).
+[[case]]
+file = "corrupt.png"
+target = "10kb"
+expect_reached = false
+expect_warnings = []
+
+# Zero bytes: unknown format, so `unsupported_format` must be surfaced rather
+# than silently skipped. No output, hard failure.
+[[case]]
+file = "zero.bin"
+target = "10kb"
+expect_reached = false
+expect_warnings = ["unsupported_format"]
+
+# Path handling: a CJK + emoji filename and a 307-character relative path.
+# Both are ordinary PNGs and must compress exactly like their short-name copy.
+[[case]]
+file = "cjk-📄-name.png"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 73
+expect_warnings = []
+
+[[case]]
+file = "long/segment00-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment01-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment02-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment04-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment05-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/tiny.png"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 73
+expect_warnings = []
+
+# 12 scanned pages at 100 dpi: tier 0 cannot reach 500 KB, tier 1's DPI search
+# downsampled well below native and preserves all 12 pages.
+[[case]]
+file = "scanned.pdf"
+target = "500kb"
+expect_reached = true
+expect_max_bytes = 364987
+expect_pages = 12
+expect_warnings = []
+
+# Text + one figure: tier 0 alone already fits the original size.
+[[case]]
+file = "thesis.pdf"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 8054
+expect_pages = 2
+expect_warnings = []
+
+# One-page AcroForm; tier 0 must keep the field tree and the page reachable.
+[[case]]
+file = "form.pdf"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 523
+expect_pages = 1
+expect_warnings = []
+
+# Rewriting bytes invalidates an existing digital signature (spec §7.5).
+[[case]]
+file = "signed.pdf"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 706
+expect_pages = 1
+expect_warnings = ["signature_invalidated"]
+
+# No password is available: a hard failure with the explicit §7.5 warning,
+# not a silent output. No output file, so no page assertion.
+[[case]]
+file = "encrypted.pdf"
+target = "10kb"
+expect_reached = false
+expect_warnings = ["encrypted"]
+
+# PDF magic bytes but no parseable document: a hard failure. The warning
+# vocabulary has no "corrupt PDF" variant (same as corrupt.png), so none.
+[[case]]
+file = "corrupt.pdf"
+target = "10kb"
+expect_reached = false
+expect_warnings = []
