@@ -1,0 +1,107 @@
+# Golden corpus manifest (hand-written, not generated).
+#
+# Each entry is an assertion about what *should* happen for that fixture, with
+# expected values hand-checked against the report from `bic --json`. PDF cases
+# are deliberately absent: PDF support lands in Tasks 15–20, and the image-only
+# corpus must not gain skip-if-PDF logic or weakened assertions. `expect_pages`
+# stays in the schema for Task 20 to populate when PDF fixtures arrive.
+#
+# `expect_max_bytes` is the certified output size for the fixture at its
+# target: output must never grow past it. All current cases land at scale 1.0
+# (the encoders are deterministic under the committed Cargo.lock), so these
+# are stable ceilings rather than recorded noise.
+
+[[case]]
+file = "screenshot.png"
+target = "40kb"
+expect_reached = true
+expect_max_bytes = 34678
+expect_warnings = []
+
+# 12 MP (4000 x 3000), photo-like content: Classify picks the photo policy.
+[[case]]
+file = "photo.jpg"
+target = "500kb"
+expect_reached = true
+expect_max_bytes = 293661
+expect_warnings = []
+
+# Already tiny: the encoder cannot make it meaningfully smaller, and must not
+# grow it. Both the 4x4 PNG and the 2x2 alpha PNG stay well under 10 KB.
+[[case]]
+file = "tiny.png"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 73
+expect_warnings = []
+
+[[case]]
+file = "rgba.png"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 99
+expect_warnings = []
+
+# EXIF orientation 6 is applied before re-encode; CMYK is converted to RGB.
+[[case]]
+file = "orient6.jpg"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 384
+expect_warnings = []
+
+[[case]]
+file = "cmyk.jpg"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 355
+expect_warnings = []
+
+[[case]]
+file = "cmyk_cyan.jpg"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 338
+expect_warnings = []
+
+# Animated WebP: no warning in the MVP contract (spec §7.5 only requires
+# signature/encrypted warnings, both PDF-only), and the first frame is the
+# output. `AnimatedRefused` is not emitted by the M0 engine.
+[[case]]
+file = "anim.webp"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 72
+expect_warnings = []
+
+# PNG magic bytes but no decodable image: a hard failure, no output, no
+# warning (the warning vocabulary has no "corrupt image" variant).
+[[case]]
+file = "corrupt.png"
+target = "10kb"
+expect_reached = false
+expect_warnings = []
+
+# Zero bytes: unknown format, so `unsupported_format` must be surfaced rather
+# than silently skipped. No output, hard failure.
+[[case]]
+file = "zero.bin"
+target = "10kb"
+expect_reached = false
+expect_warnings = ["unsupported_format"]
+
+# Path handling: a CJK + emoji filename and a 307-character relative path.
+# Both are ordinary PNGs and must compress exactly like their short-name copy.
+[[case]]
+file = "cjk-📄-name.png"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 73
+expect_warnings = []
+
+[[case]]
+file = "long/segment00-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment01-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment02-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment04-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/segment05-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/tiny.png"
+target = "10kb"
+expect_reached = true
+expect_max_bytes = 73
+expect_warnings = []
