@@ -16,6 +16,7 @@ image = "0.25"
 png = "0.18"
 # published as kamadak-exif; its library name is `exif` (exif::Reader)
 exif = { package = "kamadak-exif", version = "0.6" }
+flate2 = "1"
 fast_image_resize = "5"
 mozjpeg = "0.10"
 oxipng = "9"

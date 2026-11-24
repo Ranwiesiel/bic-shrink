@@ -228,6 +228,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "fast_image_resize",
+ "flate2",
  "image",
  "imagequant",
  "kamadak-exif",

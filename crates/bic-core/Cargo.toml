@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 exif = { workspace = true }
+flate2 = { workspace = true }
 fast_image_resize = { workspace = true }
 image = { workspace = true }
 imagequant = { workspace = true }
