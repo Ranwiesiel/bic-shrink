@@ -9,9 +9,14 @@ anyhow = { workspace = true }
 exif = { workspace = true }
 fast_image_resize = { workspace = true }
 image = { workspace = true }
+imagequant = { workspace = true }
+png = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 
 # mozjpeg-sys builds native C; Cargo would run its build script on wasm even if
 # all call sites are cfg-gated. Target-scope it so the wasm purity gate holds.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 mozjpeg = { workspace = true }
+# oxipng pulls in libdeflate-sys (native C); Cargo must not run its build
+# script on wasm. The PNG encoder keeps a pure-Rust wasm path without it.
+oxipng = { workspace = true }
