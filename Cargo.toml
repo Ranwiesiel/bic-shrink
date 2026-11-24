@@ -13,6 +13,8 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = "0.25"
+# published as kamadak-exif; its library name is `exif` (exif::Reader)
+exif = { package = "kamadak-exif", version = "0.6" }
 fast_image_resize = "5"
 mozjpeg = "0.10"
 oxipng = "9"

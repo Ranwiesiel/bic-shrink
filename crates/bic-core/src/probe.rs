@@ -1,0 +1,125 @@
+use std::io::Cursor;
+use std::path::Path;
+
+/// Format identified by magic bytes only — extensions are never consulted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Jpeg,
+    Png,
+    WebP,
+    Pdf,
+    Unsupported,
+}
+
+/// Cheap metadata read: no pixel decode and no format conversion.
+#[derive(Debug, Clone, Default)]
+pub struct Probe {
+    pub kind: Kind,
+    pub width: u32,
+    pub height: u32,
+    pub pages: Option<u32>,
+    pub encrypted: bool,
+    pub signed: bool,
+    pub animated: bool,
+    pub exif_make: Option<String>,
+    pub byte_len: u64,
+}
+
+pub fn sniff(bytes: &[u8]) -> Kind {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Kind::Jpeg
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Kind::Png
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Kind::WebP
+    } else if bytes.starts_with(b"%PDF-") {
+        Kind::Pdf
+    } else {
+        Kind::Unsupported
+    }
+}
+
+pub fn probe(path: &Path) -> anyhow::Result<Probe> {
+    probe_bytes(&std::fs::read(path)?)
+}
+
+pub fn probe_bytes(bytes: &[u8]) -> anyhow::Result<Probe> {
+    let kind = sniff(bytes);
+    let mut probe = Probe {
+        kind,
+        byte_len: bytes.len() as u64,
+        ..Default::default()
+    };
+
+    match kind {
+        Kind::Jpeg | Kind::Png | Kind::WebP => {
+            let (width, height) = image::ImageReader::new(Cursor::new(bytes))
+                .with_guessed_format()?
+                .into_dimensions()?;
+            probe.width = width;
+            probe.height = height;
+        }
+        // PDF page count and MediaBox are filled in Task 15; until then the
+        // probe deliberately reports pages: None and a zero-sized page.
+        Kind::Pdf | Kind::Unsupported => {}
+    }
+
+    probe.animated = match kind {
+        Kind::Png => has_chunk_tag(bytes, b"acTL"),
+        Kind::WebP => has_chunk_tag(bytes, b"ANIM"),
+        _ => false,
+    };
+
+    if matches!(kind, Kind::Jpeg | Kind::WebP) {
+        probe.exif_make = exif_make(bytes);
+    }
+
+    Ok(probe)
+}
+
+fn has_chunk_tag(bytes: &[u8], tag: &[u8; 4]) -> bool {
+    bytes.windows(4).any(|window| window == tag)
+}
+
+fn exif_make(bytes: &[u8]) -> Option<String> {
+    let exif = exif::Reader::new()
+        .read_from_container(&mut Cursor::new(bytes))
+        .ok()?;
+    let field = exif.get_field(exif::Tag::Make, exif::In::PRIMARY)?;
+    match field.value {
+        exif::Value::Ascii(ref values) => values
+            .first()
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .map(|make| make.trim_end_matches('\0').to_string()),
+        _ => Some(field.display_value().to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sniffs_by_magic_bytes_not_extension() {
+        assert_eq!(sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), Kind::Jpeg);
+        assert_eq!(sniff(b"\x89PNG\r\n\x1a\n"), Kind::Png);
+        assert_eq!(sniff(b"RIFF\0\0\0\0WEBP"), Kind::WebP);
+        assert_eq!(sniff(b"%PDF-1.7"), Kind::Pdf);
+        assert_eq!(sniff(b"PK\x03\x04"), Kind::Unsupported);
+    }
+
+    #[test]
+    fn png_probe_reports_dimensions() {
+        let p = probe_bytes(include_bytes!("../tests/fixtures/tiny.png")).unwrap();
+        assert_eq!(p.kind, Kind::Png);
+        assert_eq!((p.width, p.height), (4, 4));
+        assert!(!p.animated);
+    }
+
+    #[test]
+    fn webp_probe_detects_animation() {
+        let p = probe_bytes(include_bytes!("../tests/fixtures/anim.webp")).unwrap();
+        assert!(p.animated);
+    }
+}
