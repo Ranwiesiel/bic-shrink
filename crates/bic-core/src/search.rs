@@ -23,7 +23,10 @@ pub struct Outcome {
 
 #[derive(Debug)]
 pub enum SearchError {
-    /// Even the cheapest probe `(q_lo, s_lo)` exceeds the budget.
+    /// No fitting quality exists. Either the cheapest probe `(q_lo, s_lo)` already
+    /// exceeds the budget, or `q_lo` fits there but not at full scale (`s = 1.0`)
+    /// and the resolution fallback is not yet implemented. `min_achievable` is the
+    /// size at `(q_lo, s_lo)` in both cases, so in the second case it actually fits.
     Infeasible { min_achievable: usize },
     /// The probe itself failed (encoder error); kept distinct from infeasibility
     /// so a broken encoder is never reported as "target too small".
@@ -72,7 +75,10 @@ pub fn converge(
     }
     let mut hi = cfg.q_max;
     for _ in 0..8 {
-        let mid = lo + (hi - lo) / 2;
+        // Upper mid: when hi - lo == 1 this probes hi, so the bracket always
+        // closes and a q_max that fits can actually be reached. usize avoids
+        // overflowing a u8 at the top of the quality range.
+        let mid = ((lo as usize + hi as usize + 1) / 2) as u8;
         let bytes = probe.size(mid, 1.0)?;
         if bytes <= budget {
             lo = mid;
@@ -133,6 +139,19 @@ mod tests {
         assert_eq!(out.scale, 1.0);
         assert!(m.size(out.q, 1.0).unwrap() <= 2_940_000_000);
         assert!(m.size(out.q + 1, 1.0).unwrap() > 2_940_000_000);
+    }
+
+    #[test]
+    fn reaches_q_max_when_every_quality_fits() {
+        // 1e6 * q^1.5 <= 9.8e8 up to q≈98, so q_max=88 must bind.
+        let mut m = Model {
+            w: 1000,
+            h: 1000,
+            k: 1.0,
+        };
+        let out = converge(&mut m, 1_000_000_000, &cfg()).unwrap();
+        assert_eq!(out.q, cfg().q_max);
+        assert!(out.bytes <= budget(1_000_000_000, &cfg()));
     }
 
     #[test]
