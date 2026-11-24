@@ -3,4 +3,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod policy;
 pub mod probe;
 
-pub use policy::Class;
+pub use policy::{
+    classify, is_graphic_like, policy_for, policy_lower, Class, Policy, Rgb8Image, Subsampling,
+};
