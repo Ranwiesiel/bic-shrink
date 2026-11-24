@@ -52,6 +52,8 @@ pub fn encode_webp(_rgb: &Rgb8Image, _q: u8, _method: u8) -> anyhow::Result<Vec<
 #[cfg(test)]
 mod tests {
     use crate::image::decode::{decode, flatten_on_white};
+    use crate::image::ImageProbe;
+    use crate::search::SizeProbe;
 
     use super::encode_webp;
 
@@ -64,5 +66,21 @@ mod tests {
         assert!(lo.len() < hi.len());
         assert_eq!(&lo[0..4], b"RIFF");
         assert_eq!(&lo[8..12], b"WEBP");
+    }
+
+    #[test]
+    fn final_webp_bytes_never_exceed_the_probed_size() {
+        let d = decode(include_bytes!("../../tests/fixtures/photo.jpg")).unwrap();
+        let rgb = flatten_on_white(&d);
+        let input = encode_webp(&rgb, 80, 4).unwrap();
+
+        let mut probe = ImageProbe::new(&input).unwrap();
+        let probed = probe.size(70, 0.5).unwrap();
+        let out = probe.take_encoded().unwrap();
+
+        assert!(!out.is_empty());
+        assert!(out.len() <= probed);
+        assert_eq!(&out[0..4], b"RIFF");
+        assert_eq!(&out[8..12], b"WEBP");
     }
 }
