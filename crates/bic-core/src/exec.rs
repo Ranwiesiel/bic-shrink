@@ -1,0 +1,629 @@
+//! Sequential job runner: probe → classify → search → encode → write → report.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use crate::image::png::PngRung;
+use crate::image::{decode, encode_png, flatten_on_white, ladder, Decoded, ImageProbe};
+use crate::output::{is_writable_dir, write_atomic, NameAllocator};
+use crate::policy::{classify, policy_for, policy_lower, Class, Policy};
+use crate::probe::{probe_bytes, Kind};
+use crate::report::{FileReport, JobReport, Params, PolicyChoice, Status, Warning, SCHEMA};
+use crate::search::{converge, SearchCfg, SearchError, SizeProbe};
+
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageName {
+    Analysing,
+    Searching,
+    Encoding,
+    Verifying,
+}
+
+#[derive(Debug)]
+pub enum Progress {
+    FileStarted {
+        index: usize,
+        total: usize,
+        path: PathBuf,
+    },
+    Stage {
+        index: usize,
+        stage: StageName,
+    },
+    FileFinished {
+        index: usize,
+        report: FileReport,
+    },
+    Finished(JobReport),
+}
+
+#[derive(Debug, Clone)]
+pub struct JobOptions {
+    pub target: u64,
+    pub policy: PolicyChoice,
+    pub allow_lower: bool,
+    pub out_dir: Option<PathBuf>,
+}
+
+/// A `SizeProbe` over the discrete PNG rung ladder (controller ruling 7).
+///
+/// `converge` speaks in continuous `(q, scale)`; PNG can only encode at the
+/// discrete rungs. The requested scale is rounded *down* to a rung, but never
+/// below the class's `s_floor` — the ladder has an explicit floor rung so the
+/// search's quality promise is not broken by the adapter.
+struct PngProbe {
+    rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    class: Class,
+    floor: f32,
+    rungs: Vec<PngRung>,
+    last: Option<(PngRung, Vec<u8>)>,
+}
+
+impl PngProbe {
+    fn new(decoded: &Decoded, class: Class, floor: f32) -> Self {
+        Self {
+            rgba: decoded.rgba.clone(),
+            w: decoded.w,
+            h: decoded.h,
+            class,
+            floor,
+            rungs: ladder(class),
+            last: None,
+        }
+    }
+
+    fn select(&self, q: u8, scale: f32) -> anyhow::Result<PngRung> {
+        const EPS: f32 = 1e-6;
+        // Clamping up keeps the chosen rung <= the requested scale (so the
+        // certified budget still holds) while never crossing the floor.
+        let requested = scale.max(self.floor);
+        let eligible: Vec<PngRung> = self
+            .rungs
+            .iter()
+            .copied()
+            .filter(|r| r.scale + EPS >= self.floor && r.scale <= requested + EPS)
+            .collect();
+        let best = eligible.iter().map(|r| r.scale).fold(0.0f32, f32::max);
+        anyhow::ensure!(
+            best > 0.0,
+            "no PNG rung between floor {} and scale {}",
+            self.floor,
+            scale
+        );
+
+        let at_best: Vec<PngRung> = eligible
+            .iter()
+            .copied()
+            .filter(|r| (r.scale - best).abs() < EPS)
+            .collect();
+        // Photo ladders are lossless-only; Document maps quality onto the
+        // palette rungs. Falling back to lossless keeps every band satisfiable.
+        let wanted = if self.class == Class::Photo {
+            None
+        } else {
+            colour_rung(q)
+        };
+        at_best
+            .iter()
+            .copied()
+            .find(|r| r.max_colors == wanted)
+            .or_else(|| at_best.iter().copied().find(|r| r.max_colors.is_none()))
+            .ok_or_else(|| anyhow::anyhow!("no PNG rung at the requested colour depth"))
+    }
+
+    #[cfg(test)]
+    fn selected_scale(&self) -> f32 {
+        self.last.as_ref().expect("no probe recorded").0.scale
+    }
+}
+
+/// Quality band → palette size (controller ruling: 100 lossless, 90=256,
+/// 80=128, 70=64, 60=32, ≤50=16).
+fn colour_rung(q: u8) -> Option<u16> {
+    match q {
+        100..=u8::MAX => None,
+        90..=99 => Some(256),
+        80..=89 => Some(128),
+        70..=79 => Some(64),
+        60..=69 => Some(32),
+        _ => Some(16),
+    }
+}
+
+impl SizeProbe for PngProbe {
+    fn size(&mut self, q: u8, scale: f32) -> anyhow::Result<usize> {
+        let rung = self.select(q, scale)?;
+        if let Some((cached, bytes)) = &self.last {
+            if *cached == rung {
+                return Ok(bytes.len());
+            }
+        }
+        let bytes = encode_png(&self.rgba, self.w, self.h, &rung)?;
+        let len = bytes.len();
+        self.last = Some((rung, bytes));
+        Ok(len)
+    }
+}
+
+/// Unified handle for "the bytes of the last accepted `(q, scale)` probe".
+trait EncoderProbe: SizeProbe {
+    fn take_encoded(&mut self) -> Option<Vec<u8>>;
+}
+
+impl EncoderProbe for ImageProbe {
+    fn take_encoded(&mut self) -> Option<Vec<u8>> {
+        ImageProbe::take_encoded(self)
+    }
+}
+
+impl EncoderProbe for PngProbe {
+    fn take_encoded(&mut self) -> Option<Vec<u8>> {
+        self.last.take().map(|(_, bytes)| bytes)
+    }
+}
+
+enum JobError {
+    Infeasible { min_achievable: usize },
+    // The frozen `FileReport` contract has no free-text reason field; any
+    // encoder/I/O error maps to the explicit `Status::Failed` outcome.
+    Other,
+}
+
+impl From<anyhow::Error> for JobError {
+    fn from(_err: anyhow::Error) -> Self {
+        Self::Other
+    }
+}
+
+/// Search, then hand the accepted point's bytes to the caller. Task 10's review
+/// flagged that `take_encoded` returns the bytes of the *last* probed pair, so
+/// the call is kept immediately after the accepted-point re-probe and never at
+/// a call site that might have probed something else in between.
+fn compress<P: EncoderProbe>(
+    probe: &mut P,
+    target: u64,
+    cfg: &SearchCfg,
+    index: usize,
+    on: &mut dyn FnMut(Progress),
+) -> Result<(Vec<u8>, u8, f32), JobError> {
+    on(Progress::Stage {
+        index,
+        stage: StageName::Searching,
+    });
+    let outcome = match converge(probe, target_usize(target), cfg) {
+        Ok(outcome) => outcome,
+        Err(SearchError::Infeasible { min_achievable }) => {
+            return Err(JobError::Infeasible { min_achievable });
+        }
+        Err(SearchError::Probe(_)) => return Err(JobError::Other),
+    };
+    // `converge` returns the size of the last *accepted* probe, but its final
+    // call into the probe may have been a rejected (larger) candidate during
+    // bisection or headroom recovery. Re-probe the exact accepted pair so the
+    // encoder's memoised bytes are guaranteed to be the certified ones before
+    // taking them (Task 10's open review ⚠️). A repeated pair hits the cache,
+    // so this costs an encode only when the last probe was a different point.
+    let accepted_size = probe.size(outcome.q, outcome.scale)?;
+    debug_assert_eq!(accepted_size, outcome.bytes);
+    let bytes = probe
+        .take_encoded()
+        .ok_or_else(|| anyhow::anyhow!("encoder produced no bytes for the accepted point"))?;
+    on(Progress::Stage {
+        index,
+        stage: StageName::Encoding,
+    });
+    Ok((bytes, outcome.q, outcome.scale))
+}
+
+/// `converge` takes a `usize` budget; clamp rather than wrap on 32-bit targets.
+fn target_usize(target: u64) -> usize {
+    target.min(usize::MAX as u64) as usize
+}
+
+fn search_cfg(policy: &Policy) -> SearchCfg {
+    SearchCfg {
+        q_lo: policy.q_floor,
+        q_max: policy.q_max,
+        s_lo: policy.s_floor,
+        headroom_frac: 0.02,
+        headroom_min: 2048,
+    }
+}
+
+fn base_report(input: &Path, opts: &JobOptions, class: Class, in_bytes: u64) -> FileReport {
+    FileReport {
+        input: input.to_string_lossy().into_owned(),
+        output: None,
+        status: Status::Failed,
+        in_bytes,
+        out_bytes: None,
+        target_bytes: opts.target,
+        reached: false,
+        min_achievable_bytes: None,
+        policy: class,
+        params: Params::default(),
+        warnings: Vec::new(),
+    }
+}
+
+fn apply_error(report: &mut FileReport, error: JobError) {
+    match error {
+        JobError::Infeasible { min_achievable } => {
+            report.status = Status::Unreachable;
+            report.min_achievable_bytes = Some(min_achievable as u64);
+        }
+        JobError::Other => report.status = Status::Failed,
+    }
+}
+
+fn process_file(
+    input: &Path,
+    index: usize,
+    opts: &JobOptions,
+    allocator: &mut NameAllocator,
+    on: &mut dyn FnMut(Progress),
+) -> FileReport {
+    on(Progress::Stage {
+        index,
+        stage: StageName::Analysing,
+    });
+
+    let bytes = match std::fs::read(input) {
+        Ok(bytes) => bytes,
+        Err(_) => return base_report(input, opts, Class::Document, 0),
+    };
+    let in_bytes = bytes.len() as u64;
+    let probe = match probe_bytes(&bytes) {
+        Ok(probe) => probe,
+        Err(_) => return base_report(input, opts, Class::Document, in_bytes),
+    };
+
+    // PDF pixels are not decoded until Tasks 15–20; image kinds need them for
+    // graphic/photo classification.
+    let decoded = match probe.kind {
+        Kind::Pdf | Kind::Unsupported => None,
+        _ => match decode(&bytes) {
+            Ok(decoded) => Some(decoded),
+            Err(_) => return base_report(input, opts, Class::Document, in_bytes),
+        },
+    };
+    let rgb = decoded.as_ref().map(flatten_on_white);
+    let class = match opts.policy {
+        PolicyChoice::Auto => classify(&probe, rgb.as_ref()),
+        PolicyChoice::Document => Class::Document,
+        PolicyChoice::Photo => Class::Photo,
+    };
+    let mut report = base_report(input, opts, class, in_bytes);
+
+    let result = (|| -> Result<(), JobError> {
+        let policy = if opts.allow_lower {
+            policy_lower(class)
+        } else {
+            policy_for(class)
+        };
+        let cfg = search_cfg(&policy);
+        let out = allocator.claim(input, opts.out_dir.as_deref());
+        if out == input {
+            return Err(anyhow::anyhow!("refusing to overwrite the input file").into());
+        }
+        let parent = out.parent().unwrap_or_else(|| Path::new(""));
+        if !is_writable_dir(parent) {
+            return Err(
+                anyhow::anyhow!("output directory is not writable: {}", parent.display()).into(),
+            );
+        }
+
+        let (encoded, q, scale) = match probe.kind {
+            Kind::Jpeg | Kind::WebP => {
+                let mut encoder = ImageProbe::new(&bytes)?.with_subsampling(policy.subsampling);
+                compress(&mut encoder, opts.target, &cfg, index, on)?
+            }
+            Kind::Png => {
+                let pixels = decoded
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("PNG pixels are unavailable"))?;
+                let mut encoder = PngProbe::new(pixels, class, policy.s_floor);
+                compress(&mut encoder, opts.target, &cfg, index, on)?
+            }
+            Kind::Pdf => {
+                // Explicit M0 failure (controller ruling 24); Task 20 replaces
+                // this branch with the real PDF engine. Never a silent skip.
+                report.warnings.push(Warning::UnsupportedFormat);
+                return Err(anyhow::anyhow!(
+                    "PDF compression is not implemented until Tasks 15–20"
+                )
+                .into());
+            }
+            Kind::Unsupported => {
+                report.warnings.push(Warning::UnsupportedFormat);
+                return Err(anyhow::anyhow!("unsupported input format").into());
+            }
+        };
+
+        write_atomic(&out, &encoded)?;
+        on(Progress::Stage {
+            index,
+            stage: StageName::Verifying,
+        });
+        let written = std::fs::metadata(&out).map_err(anyhow::Error::from)?.len();
+        if written != encoded.len() as u64 {
+            return Err(anyhow::anyhow!(
+                "written size {} != encoded size {}",
+                written,
+                encoded.len()
+            )
+            .into());
+        }
+
+        report.output = Some(out.to_string_lossy().into_owned());
+        report.status = Status::Ok;
+        report.out_bytes = Some(written);
+        report.reached = written <= opts.target;
+        report.params.quality = Some(q);
+        report.params.scale = Some(scale);
+        Ok(())
+    })();
+
+    if let Err(error) = result {
+        apply_error(&mut report, error);
+    }
+    report
+}
+
+/// Run all inputs in order. Parallelism across files arrives when the PDF tier
+/// lands; a `rayon` pool here would complicate cancellation for no M0 benefit.
+pub fn run(
+    inputs: &[PathBuf],
+    opts: &JobOptions,
+    cancel: &CancelToken,
+    on: &mut dyn FnMut(Progress),
+) -> JobReport {
+    let started = Instant::now();
+    let started_at = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string());
+    let mut allocator = NameAllocator::new();
+    let total = inputs.len();
+    let mut files = Vec::with_capacity(total);
+
+    for (index, input) in inputs.iter().enumerate() {
+        on(Progress::FileStarted {
+            index,
+            total,
+            path: input.clone(),
+        });
+        // Checked between files only: once cancellation is observed, the file
+        // is reported as skipped. No FileFinished event is emitted for it —
+        // there is no finished work to report.
+        if cancel.is_cancelled() {
+            let in_bytes = std::fs::metadata(input).map(|m| m.len()).unwrap_or(0);
+            let mut report = base_report(input, opts, Class::Document, in_bytes);
+            report.status = Status::Skipped;
+            files.push(report);
+            continue;
+        }
+        let report = process_file(input, index, opts, &mut allocator, on);
+        on(Progress::FileFinished {
+            index,
+            report: report.clone(),
+        });
+        files.push(report);
+    }
+
+    let job = JobReport {
+        schema: SCHEMA,
+        started_at,
+        duration_ms: started.elapsed().as_millis() as u64,
+        files,
+    };
+    on(Progress::Finished(job.clone()));
+    job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::probe::sniff;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn compresses_a_jpeg_under_target_and_reports_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("photo.jpg");
+        std::fs::copy(fixture("photo.jpg"), &src).unwrap();
+        let mut events = Vec::new();
+        let rep = run(
+            &[src.clone()],
+            &JobOptions {
+                target: 40_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |e| events.push(e),
+        );
+        let f = &rep.files[0];
+        assert_eq!(f.status, Status::Ok);
+        assert!(f.out_bytes.unwrap() <= 40_000);
+        assert!(f.reached);
+        assert!(dir.path().join("photo-compressed.jpg").exists());
+        assert!(matches!(events.last(), Some(Progress::Finished(_))));
+    }
+
+    #[test]
+    fn one_bad_file_does_not_fail_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("photo.jpg");
+        std::fs::copy(fixture("photo.jpg"), &good).unwrap();
+        let bad = dir.path().join("broken.pdf");
+        std::fs::write(&bad, b"%PDF-1.7 garbage").unwrap();
+        let rep = run(
+            &[bad, good],
+            &JobOptions {
+                target: 40_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        assert_eq!(rep.files[0].status, Status::Failed);
+        assert!(rep.files[0].warnings.contains(&Warning::UnsupportedFormat));
+        assert_eq!(rep.files[1].status, Status::Ok);
+    }
+
+    #[test]
+    fn cancellation_stops_before_the_next_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.jpg");
+        let b = dir.path().join("b.jpg");
+        std::fs::copy(fixture("photo.jpg"), &a).unwrap();
+        std::fs::copy(fixture("photo.jpg"), &b).unwrap();
+        let tok = CancelToken::new();
+        let mut n = 0;
+        let rep = run(
+            &[a, b],
+            &JobOptions {
+                target: 40_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &tok,
+            &mut |e| {
+                if let Progress::FileFinished { .. } = e {
+                    n += 1;
+                    tok.cancel();
+                }
+            },
+        );
+        assert_eq!(n, 1);
+        assert_eq!(rep.files[1].status, Status::Skipped);
+    }
+
+    #[test]
+    fn png_input_stays_png_and_never_drops_below_the_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("screenshot.png");
+        std::fs::copy(fixture("screenshot.png"), &src).unwrap();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 40_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        let f = &rep.files[0];
+        assert_eq!(f.status, Status::Ok);
+        assert!(f.out_bytes.unwrap() <= 40_000);
+        let out = dir.path().join("screenshot-compressed.png");
+        assert_eq!(sniff(&std::fs::read(&out).unwrap()), Kind::Png);
+        assert!(f.params.scale.unwrap() >= 0.50 - 1e-6);
+    }
+
+    #[test]
+    fn png_adapter_never_selects_a_scale_below_the_policy_floor() {
+        for (class, floor, image) in [
+            (Class::Document, 0.50, "screenshot.png"),
+            (Class::Photo, 0.30, "tiny.png"),
+        ] {
+            let decoded = decode(&std::fs::read(fixture(image)).unwrap()).unwrap();
+            let mut adapter = PngProbe::new(&decoded, class, floor);
+            for scale in [0.1, 0.3, 0.4, 0.5, 0.55, 0.7, 0.85, 1.0] {
+                for q in [25, 50, 60, 70, 80, 90, 100] {
+                    adapter.size(q, scale).unwrap();
+                    assert!(
+                        adapter.selected_scale() >= floor - 1e-6,
+                        "{class:?} at (q={q}, scale={scale}) selected {}",
+                        adapter.selected_scale()
+                    );
+                    assert!(adapter.selected_scale() <= scale.max(floor) + 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn take_encoded_returns_bytes_for_the_accepted_probe() {
+        let jpeg = std::fs::read(fixture("photo.jpg")).unwrap();
+        let mut encoder = ImageProbe::new(&jpeg).unwrap();
+        let outcome =
+            converge(&mut encoder, 40_000, &search_cfg(&policy_for(Class::Photo))).unwrap();
+        assert_eq!(
+            encoder.size(outcome.q, outcome.scale).unwrap(),
+            outcome.bytes
+        );
+        assert_eq!(encoder.take_encoded().unwrap().len(), outcome.bytes);
+
+        let png = std::fs::read(fixture("screenshot.png")).unwrap();
+        let decoded = decode(&png).unwrap();
+        let mut encoder = PngProbe::new(&decoded, Class::Document, 0.50);
+        let outcome = converge(
+            &mut encoder,
+            40_000,
+            &search_cfg(&policy_for(Class::Document)),
+        )
+        .unwrap();
+        assert_eq!(
+            encoder.size(outcome.q, outcome.scale).unwrap(),
+            outcome.bytes
+        );
+        assert_eq!(encoder.take_encoded().unwrap().len(), outcome.bytes);
+    }
+
+    #[test]
+    fn unreachable_target_reports_min_achievable_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("photo.jpg");
+        std::fs::copy(fixture("photo.jpg"), &src).unwrap();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 1,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        assert_eq!(rep.files[0].status, Status::Unreachable);
+        assert!(rep.files[0].min_achievable_bytes.unwrap() > 1);
+        assert!(rep.files[0].output.is_none());
+    }
+}

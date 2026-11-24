@@ -7,7 +7,7 @@ use ::image::imageops::{resize, FilterType};
 use ::image::{ExtendedColorType, ImageEncoder, RgbaImage};
 
 use crate::image::decode::{flatten_on_white, Decoded};
-use crate::policy::{is_graphic_like, Class};
+use crate::policy::{is_graphic_like, policy_for, Class};
 
 /// One rung of the PNG search. `max_colors: None` is a lossless re-encode;
 /// `Some(n)` is an indexed palette of at most `n` colours. `scale` is applied
@@ -24,12 +24,26 @@ const PALETTE_COUNTS: [u16; 5] = [256, 128, 64, 32, 16];
 /// Document: lossless then the five palette rungs at every scale.
 /// Photo: lossless only — a photograph is never quantised (spec §6.3).
 pub fn ladder(class: Class) -> Vec<PngRung> {
+    // The class's quality floor is itself a rung, so a search honouring that
+    // floor always has a representable point to land on. The legacy 0.4 rung
+    // stays in the ladder (it is useful for later, lower-floor tiers), but the
+    // job runner's adapter never selects it for Document.
+    let mut scales = SCALES.to_vec();
+    let floor = policy_for(class).s_floor;
+    if !scales.iter().any(|&s| (s - floor).abs() < 1e-6) {
+        let pos = scales
+            .iter()
+            .position(|&s| s < floor)
+            .unwrap_or(scales.len());
+        scales.insert(pos, floor);
+    }
+
     let mut rungs = Vec::with_capacity(if class == Class::Document {
-        SCALES.len() * (PALETTE_COUNTS.len() + 1)
+        scales.len() * (PALETTE_COUNTS.len() + 1)
     } else {
-        SCALES.len()
+        scales.len()
     });
-    for &scale in &SCALES {
+    for &scale in &scales {
         rungs.push(PngRung {
             max_colors: None,
             scale,
@@ -196,6 +210,16 @@ mod tests {
     #[test]
     fn photo_ladder_never_quantises() {
         assert!(ladder(Class::Photo).iter().all(|r| r.max_colors.is_none()));
+    }
+
+    #[test]
+    fn ladder_has_a_rung_at_each_class_quality_floor() {
+        assert!(ladder(Class::Document)
+            .iter()
+            .any(|r| (r.scale - 0.50).abs() < 1e-6));
+        assert!(ladder(Class::Photo)
+            .iter()
+            .any(|r| (r.scale - 0.30).abs() < 1e-6));
     }
 
     #[test]

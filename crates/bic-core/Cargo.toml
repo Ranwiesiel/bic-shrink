@@ -12,6 +12,7 @@ image = { workspace = true }
 imagequant = { workspace = true }
 png = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+time = { workspace = true }
 
 # mozjpeg-sys builds native C; Cargo would run its build script on wasm even if
 # all call sites are cfg-gated. Target-scope it so the wasm purity gate holds.
