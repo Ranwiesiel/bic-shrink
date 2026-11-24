@@ -16,7 +16,7 @@ use crate::search::SearchError;
 use self::analyse::analyse;
 use self::tier0::tier0;
 use self::tier1::{tier1, Tier1Cfg};
-use self::tier2::{gs_available, tier2};
+use self::tier2::{gs_available, tier2, validate_gs_output};
 
 /// The bytes and the reported parameters of a successful PDF search.
 #[derive(Debug, Clone)]
@@ -58,23 +58,30 @@ fn tier2_last_resort(
     dpi: u32,
     quality: u8,
     cancel: &CancelToken,
+    analysis: &PdfAnalysis,
 ) -> Result<PdfOutcome, SearchError> {
     let infeasible = || SearchError::Infeasible { min_achievable };
     if cancel.is_cancelled() || gs_available().is_none() {
         return Err(infeasible());
     }
-    match tier2(bytes, dpi, quality) {
-        Ok(out) if out.len() as u64 <= target => Ok(PdfOutcome {
-            bytes: out,
-            params: Params {
-                tier: Some(2),
-                quality: Some(quality),
-                dpi: Some(dpi),
-                ..Params::default()
-            },
-        }),
-        _ => Err(infeasible()),
+    let out = match tier2(bytes, dpi, quality) {
+        Ok(out) if out.len() as u64 <= target => out,
+        _ => return Err(infeasible()),
+    };
+    // A corrupt or page-losing gs output must never reach exec.rs. Per D2 a
+    // failing optional accelerator is silent: keep the original Infeasible.
+    if validate_gs_output(&out, analysis.page_count).is_err() {
+        return Err(infeasible());
     }
+    Ok(PdfOutcome {
+        bytes: out,
+        params: Params {
+            tier: Some(2),
+            quality: Some(quality),
+            dpi: Some(dpi),
+            ..Params::default()
+        },
+    })
 }
 
 /// Tier 0 → tier 1 with a bounded DPI search. No tier ever rasterises a page;
@@ -123,6 +130,7 @@ pub fn compress_pdf(
             TIER2_DEFAULT_DPI,
             policy.q_floor,
             cancel,
+            &analysis,
         );
     }
 
@@ -145,6 +153,7 @@ pub fn compress_pdf(
             TIER2_DEFAULT_DPI,
             policy.q_floor,
             cancel,
+            &analysis,
         );
     }
     // The policy's resolution floor is a fraction of native effective DPI.
@@ -210,7 +219,15 @@ pub fn compress_pdf(
         // The cheapest point the pure-Rust search is allowed to try is the
         // policy resolution floor; offer that to Ghostscript as a last resort.
         let floor = floor_dpi.round().max(1.0) as u32;
-        return tier2_last_resort(bytes, target, smallest.1, floor, policy.q_floor, cancel);
+        return tier2_last_resort(
+            bytes,
+            target,
+            smallest.1,
+            floor,
+            policy.q_floor,
+            cancel,
+            &analysis,
+        );
     };
     // Spend leftover budget on the only remaining quality lever: a higher DPI,
     // capped at native resolution (tier 1 never upscales).

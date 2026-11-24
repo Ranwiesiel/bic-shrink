@@ -13,8 +13,24 @@
 //! the user's session or network by the kernel. Do not read that guarantee into
 //! this module.
 
+use anyhow::Context as _;
 #[cfg(target_arch = "wasm32")]
 use std::path::PathBuf;
+
+/// Validate a Ghostscript result before any of its bytes can leave this module.
+/// Lives outside the native `cfg` so it is compiled on every target (including
+/// the wasm purity gate) and so both callers share one definition.
+///
+/// A zero exit status is not enough: gs can emit a partial or non-PDF payload.
+/// Parsing plus a page-count check pins the "no pages lost" guarantee.
+pub fn validate_gs_output(bytes: &[u8], expected_pages: u32) -> anyhow::Result<()> {
+    let doc = lopdf::Document::load_mem(bytes).context("Ghostscript output is not a PDF")?;
+    let pages = doc.get_pages().len();
+    if pages != expected_pages as usize {
+        anyhow::bail!("Ghostscript output has {pages} pages, expected {expected_pages}");
+    }
+    Ok(())
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -153,14 +169,20 @@ mod native {
 
         let started = Instant::now();
         let status = loop {
-            match child.try_wait().context("polling Ghostscript")? {
-                Some(status) => break status,
-                None if started.elapsed() >= TIMEOUT => {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() >= TIMEOUT => {
                     let _ = child.kill();
                     let _ = child.wait();
                     anyhow::bail!("Ghostscript exceeded the 120 s wall-clock limit");
                 }
-                None => std::thread::sleep(POLL_INTERVAL),
+                Ok(None) => std::thread::sleep(POLL_INTERVAL),
+                Err(err) => {
+                    // A polling failure must not leave a child running.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    anyhow::bail!("polling Ghostscript: {err}");
+                }
             }
         };
 
@@ -174,6 +196,15 @@ mod native {
                 stderr_tail(&errlog)
             );
         }
+        // A zero exit status is not proof of a usable PDF. Reject a partial or
+        // malformed payload here, with gs diagnostics attached, before it can
+        // reach exec.rs and the user's output file.
+        lopdf::Document::load_mem(&out).with_context(|| {
+            format!(
+                "Ghostscript output is not a parseable PDF: {}",
+                stderr_tail(&errlog)
+            )
+        })?;
         Ok(out)
     }
 
@@ -236,5 +267,30 @@ mod tests {
         }
         let src = std::fs::read(fixture("scanned.pdf")).unwrap();
         assert!(tier2(&src, 150, 75).is_err());
+    }
+
+    #[test]
+    fn validate_gs_output_accepts_a_parseable_pdf_with_the_expected_pages() {
+        let src = std::fs::read(fixture("scanned.pdf")).unwrap();
+        let pages = lopdf::Document::load_mem(&src).unwrap().get_pages().len() as u32;
+        assert!(validate_gs_output(&src, pages).is_ok());
+    }
+
+    #[test]
+    fn validate_gs_output_rejects_non_pdf_bytes() {
+        assert!(validate_gs_output(b"this is not a pdf", 1).is_err());
+    }
+
+    #[test]
+    fn validate_gs_output_rejects_a_truncated_pdf() {
+        let src = std::fs::read(fixture("scanned.pdf")).unwrap();
+        assert!(validate_gs_output(&src[..64], 12).is_err());
+    }
+
+    #[test]
+    fn validate_gs_output_rejects_a_page_count_mismatch() {
+        // thesis.pdf really has two pages; claiming three must be rejected.
+        let src = std::fs::read(fixture("thesis.pdf")).unwrap();
+        assert!(validate_gs_output(&src, 3).is_err());
     }
 }
