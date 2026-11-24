@@ -13,6 +13,10 @@ use crate::image::{decode, encode_jpeg, flatten_on_white, resize_rgb, Decoded};
 use crate::pdf::analyse::PdfAnalysis;
 use crate::policy::{Rgb8Image, Subsampling};
 
+/// Hard ceiling on bytes inflated from one untrusted image stream. Normal tier
+/// 1 images are far smaller; the bound stops a zlib bomb from allocating.
+const MAX_SAMPLE_BYTES: usize = 64 * 1024 * 1024;
+
 /// DPI and JPEG quality used for every recompressed image in the document.
 #[derive(Debug, Clone, Copy)]
 pub struct Tier1Cfg {
@@ -150,46 +154,44 @@ pub fn tier1(
             .set(b"ColorSpace", Object::Name(b"DeviceRGB".to_vec()));
         stream.dict.set(b"BitsPerComponent", Object::Integer(8));
         // Predictor/colour decode parameters belong to Flate streams; leaving
-        // them on a DCTDecode stream would corrupt the decoded image.
+        // them on a DCTDecode stream would corrupt the decoded image. The
+        // output is DeviceRGB with identity decoding, so /Decode (which was
+        // checked before decoding) must not survive either.
         let _ = stream.dict.remove(b"DecodeParms");
+        let _ = stream.dict.remove(b"Decode");
 
         stats.images_rewritten += 1;
 
         // The mask must track the base's new dimensions: a stale full-size
-        // SMask would describe a different image after downsampling.
+        // SMask would describe a different image after downsampling. Growth of
+        // the re-encoded mask is acceptable; a mismatched alpha plane is not.
         if let (Some(mask_id), Some(alpha)) = (smask, alpha) {
             let plane = resize_gray(&alpha, decoded.w, decoded.h, resized.w, resized.h);
-            if let Ok(encoded_alpha) = deflate(&plane) {
-                let old_len = doc
-                    .get_object(mask_id)
-                    .and_then(Object::as_stream)
-                    .map_or(0, |s| s.content.len());
-                // Never grow the mask; a zlib re-encode at best compression
-                // normally shrinks it, but the original stays if it does not.
-                if !encoded_alpha.is_empty() && encoded_alpha.len() <= old_len {
-                    if let Ok(mask_stream) =
-                        doc.get_object_mut(mask_id).and_then(Object::as_stream_mut)
-                    {
-                        mask_stream.content = encoded_alpha;
-                        mask_stream
-                            .dict
-                            .set(b"Width", Object::Integer(i64::from(resized.w)));
-                        mask_stream
-                            .dict
-                            .set(b"Height", Object::Integer(i64::from(resized.h)));
-                        mask_stream
-                            .dict
-                            .set(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-                        mask_stream
-                            .dict
-                            .set(b"ColorSpace", Object::Name(b"DeviceGray".to_vec()));
-                        mask_stream
-                            .dict
-                            .set(b"BitsPerComponent", Object::Integer(8));
-                        let _ = mask_stream.dict.remove(b"DecodeParms");
-                    }
-                }
-            }
+            let encoded_alpha =
+                deflate(&plane).with_context(|| format!("encoding SMask of image {id:?}"))?;
+            let mask_stream = doc
+                .get_object_mut(mask_id)
+                .with_context(|| format!("missing SMask object {mask_id:?}"))?
+                .as_stream_mut()
+                .with_context(|| format!("SMask {mask_id:?} is not a stream"))?;
+            mask_stream.content = encoded_alpha;
+            mask_stream
+                .dict
+                .set(b"Width", Object::Integer(i64::from(resized.w)));
+            mask_stream
+                .dict
+                .set(b"Height", Object::Integer(i64::from(resized.h)));
+            mask_stream
+                .dict
+                .set(b"Filter", Object::Name(b"FlateDecode".to_vec()));
+            mask_stream
+                .dict
+                .set(b"ColorSpace", Object::Name(b"DeviceGray".to_vec()));
+            mask_stream
+                .dict
+                .set(b"BitsPerComponent", Object::Integer(8));
+            let _ = mask_stream.dict.remove(b"DecodeParms");
+            let _ = mask_stream.dict.remove(b"Decode");
         }
     }
 
@@ -226,6 +228,10 @@ fn mask_ids(doc: &Document) -> HashSet<ObjectId> {
 /// their colour space.
 fn read_image(doc: &Document, id: ObjectId) -> anyhow::Result<Decoded> {
     let stream = doc.get_object(id)?.as_stream()?;
+    // A non-identity /Decode maps samples before painting. We do not implement
+    // that mapping, so re-encoding as if it were identity would silently change
+    // the rendered image; refuse the image explicitly instead.
+    ensure_identity_decode(&stream.dict)?;
     let filter = match stream.dict.get(b"Filter") {
         Ok(Object::Name(name)) => name.clone(),
         Ok(Object::Array(array)) => array
@@ -260,7 +266,29 @@ fn read_image(doc: &Document, id: ObjectId) -> anyhow::Result<Decoded> {
                 }
                 _ => None,
             });
-            let inflated = inflate(&stream.content)?;
+            let predictor = params
+                .and_then(|p| p.get(b"Predictor").ok())
+                .and_then(|o| o.as_i64().ok())
+                .unwrap_or(1);
+            let samples_expected = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|pixels| pixels.checked_mul(model.channels()))
+                .context("image sample count overflow")?;
+            // PNG predictors carry one extra filter byte per row.
+            let overhead = if (10..=15).contains(&predictor) {
+                h as usize
+            } else {
+                0
+            };
+            let limit = samples_expected
+                .checked_add(overhead)
+                .context("inflated length overflow")?;
+            anyhow::ensure!(
+                limit <= MAX_SAMPLE_BYTES,
+                "image {id:?} needs {limit} sample bytes, above the {MAX_SAMPLE_BYTES} byte limit"
+            );
+            let inflated = inflate(&stream.content, limit)
+                .with_context(|| format!("inflating image {id:?}"))?;
             let samples = undo_predictor(&inflated, params, w, h, model.channels())?;
             let rgba = samples_to_rgba(&samples, w, h, &model)
                 .with_context(|| format!("expanding colour space of image {id:?}"))?;
@@ -287,9 +315,53 @@ fn dim(dict: &Dictionary, key: &[u8]) -> anyhow::Result<u32> {
     u32::try_from(value).map_err(|_| anyhow::anyhow!("invalid image dimension {value}"))
 }
 
-fn inflate(data: &[u8]) -> anyhow::Result<Vec<u8>> {
+/// Reject any `/Decode` that is not the identity mapping (`[[0 1], …]`).
+fn ensure_identity_decode(dict: &Dictionary) -> anyhow::Result<()> {
+    let Ok(obj) = dict.get(b"Decode") else {
+        return Ok(());
+    };
+    let Object::Array(values) = obj else {
+        anyhow::bail!("/Decode must be an array");
+    };
+    anyhow::ensure!(values.len() % 2 == 0, "/Decode must contain value pairs");
+    for pair in values.chunks_exact(2) {
+        let low = pair[0]
+            .as_float()
+            .map_err(|_| anyhow::anyhow!("non-numeric /Decode entry"))?;
+        let high = pair[1]
+            .as_float()
+            .map_err(|_| anyhow::anyhow!("non-numeric /Decode entry"))?;
+        anyhow::ensure!(
+            low == 0.0 && high == 1.0,
+            "non-identity /Decode is not supported"
+        );
+    }
+    Ok(())
+}
+
+/// Inflate at most `limit` bytes plus one sentinel byte. The extra byte proves
+/// the stream has no additional decompressed payload, and the `take` keeps a
+/// malicious zlib stream from allocating without bound.
+fn inflate(data: &[u8], limit: usize) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(
+        limit <= MAX_SAMPLE_BYTES,
+        "inflate limit {limit} is too large"
+    );
+    let mut decoder = ZlibDecoder::new(data);
     let mut out = Vec::new();
-    ZlibDecoder::new(data).read_to_end(&mut out)?;
+    let read = decoder
+        .by_ref()
+        .take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut out)?;
+    anyhow::ensure!(
+        read <= limit,
+        "inflated stream exceeds the {limit} byte limit"
+    );
+    let mut extra = [0u8; 1];
+    anyhow::ensure!(
+        decoder.read(&mut extra)? == 0,
+        "trailing payload after the expected {limit} bytes"
+    );
     Ok(out)
 }
 
@@ -392,6 +464,10 @@ fn colour_model(doc: &Document, cs: Option<&Object>) -> anyhow::Result<ColourMod
         (0..=255).contains(&hival),
         "unsupported indexed /hival {hival}"
     );
+    let count = (hival + 1) as usize;
+    let needed = count
+        .checked_mul(base.channels())
+        .context("indexed palette length overflow")?;
     let lookup_obj = parts.get(3).context("/Indexed has no /Lookup")?;
     let lookup = match resolve(doc, lookup_obj)? {
         Object::String(bytes, _) => bytes,
@@ -403,7 +479,7 @@ fn colour_model(doc: &Document, cs: Option<&Object>) -> anyhow::Result<ColourMod
                 .and_then(|o| o.as_name().ok())
                 == Some(b"FlateDecode")
             {
-                inflate(&stream.content)?
+                inflate(&stream.content, needed).context("inflating the /Indexed /Lookup stream")?
             } else {
                 stream.content.clone()
             }
@@ -414,10 +490,6 @@ fn colour_model(doc: &Document, cs: Option<&Object>) -> anyhow::Result<ColourMod
             .collect::<Result<Vec<_>, _>>()?,
         _ => anyhow::bail!("unsupported /Indexed lookup object"),
     };
-    let count = (hival + 1) as usize;
-    let needed = count
-        .checked_mul(base.channels())
-        .context("indexed palette length overflow")?;
     anyhow::ensure!(lookup.len() >= needed, "indexed /Lookup is too short");
     Ok(ColourModel::Indexed {
         base,
@@ -438,13 +510,15 @@ fn samples_to_rgba(samples: &[u8], w: u32, h: u32, model: &ColourModel) -> anyho
         .checked_mul(h as usize)
         .context("image dimensions overflow")?;
     let channels = model.channels();
+    let needed = pixels
+        .checked_mul(channels)
+        .context("sample buffer size overflow")?;
     anyhow::ensure!(
-        samples.len() >= pixels * channels,
-        "image needs {} sample bytes, got {}",
-        pixels * channels,
+        samples.len() >= needed,
+        "image needs {needed} sample bytes, got {}",
         samples.len()
     );
-    let mut rgba = Vec::with_capacity(pixels * 4);
+    let mut rgba = Vec::with_capacity(pixels.checked_mul(4).context("RGBA buffer size overflow")?);
     for pixel in samples.chunks_exact(channels).take(pixels) {
         let rgb = match model {
             ColourModel::Direct(base) => base.to_rgb(pixel),
@@ -464,6 +538,17 @@ fn samples_to_rgba(samples: &[u8], w: u32, h: u32, model: &ColourModel) -> anyho
     Ok(rgba)
 }
 
+/// Positive integer parameter from `/DecodeParms`, saturating hostile values
+/// to `usize::MAX` so the caller's checked arithmetic rejects them.
+fn param_usize(params: Option<&Dictionary>, key: &[u8], default: usize) -> usize {
+    params
+        .and_then(|p| p.get(key).ok())
+        .and_then(|o| o.as_i64().ok())
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(default)
+        .max(1)
+}
+
 /// TIFF predictor 2 and PNG predictors 10–15, as described by `/DecodeParms`.
 fn undo_predictor(
     data: &[u8],
@@ -479,34 +564,33 @@ fn undo_predictor(
     if predictor <= 1 {
         return Ok(data.to_vec());
     }
-    let columns = params
-        .and_then(|p| p.get(b"Columns").ok())
-        .and_then(|o| o.as_i64().ok())
-        .unwrap_or(i64::from(w))
-        .max(1) as usize;
-    let colors = params
-        .and_then(|p| p.get(b"Colors").ok())
-        .and_then(|o| o.as_i64().ok())
-        .unwrap_or(channels as i64)
-        .max(1) as usize;
-    let bits = params
-        .and_then(|p| p.get(b"BitsPerComponent").ok())
-        .and_then(|o| o.as_i64().ok())
-        .unwrap_or(8)
-        .max(8) as usize;
+    let columns = param_usize(params, b"Columns", w as usize);
+    let colors = param_usize(params, b"Colors", channels);
+    let bits = param_usize(params, b"BitsPerComponent", 8).max(8);
     anyhow::ensure!(bits == 8, "unsupported predictor bit depth {bits}");
-    let bpp = colors * bits / 8;
+    let bpp = colors
+        .checked_mul(bits)
+        .and_then(|v| v.checked_div(8))
+        .context("predictor bytes per pixel overflow")?;
     let row = columns
         .checked_mul(bpp)
         .context("predictor row length overflow")?;
+    // Hostile /Columns must not drive an allocation larger than the stream we
+    // actually received.
+    anyhow::ensure!(
+        row > 0 && row <= data.len(),
+        "predictor row length {row} exceeds the {} byte stream",
+        data.len()
+    );
 
     match predictor {
         2 => {
-            anyhow::ensure!(
-                data.len() >= row * h as usize,
-                "TIFF predictor stream is too short"
-            );
-            let mut out = data[..row * h as usize].to_vec();
+            let needed = row
+                .checked_mul(h as usize)
+                .context("TIFF predictor length overflow")?;
+            anyhow::ensure!(data.len() >= needed, "TIFF predictor stream is too short");
+            let mut out = Vec::with_capacity(needed);
+            out.extend_from_slice(&data[..needed]);
             for line in out.chunks_exact_mut(row) {
                 for i in colors..line.len() {
                     line[i] = line[i].wrapping_add(line[i - colors]);
@@ -515,15 +599,23 @@ fn undo_predictor(
             Ok(out)
         }
         10..=15 => {
-            anyhow::ensure!(
-                data.len() >= (row + 1) * h as usize,
-                "PNG predictor stream is too short"
-            );
-            let mut out = Vec::with_capacity(row * h as usize);
+            let stride = row
+                .checked_add(1)
+                .context("PNG predictor stride overflow")?;
+            let needed = stride
+                .checked_mul(h as usize)
+                .context("PNG predictor length overflow")?;
+            anyhow::ensure!(data.len() >= needed, "PNG predictor stream is too short");
+            let samples = row
+                .checked_mul(h as usize)
+                .context("PNG predictor sample length overflow")?;
+            let mut out = Vec::with_capacity(samples);
             let mut previous = vec![0u8; row];
             let mut current = vec![0u8; row];
             for y in 0..h as usize {
-                let base = (row + 1) * y;
+                let base = stride
+                    .checked_mul(y)
+                    .context("PNG predictor row offset overflow")?;
                 let filter = data[base];
                 current.copy_from_slice(&data[base + 1..base + 1 + row]);
                 match filter {
@@ -678,6 +770,103 @@ mod tests {
         [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
     }
 
+    /// A soft mask must describe exactly the same rectangle as its parent.
+    fn assert_smask_matches_base(doc: &lopdf::Document, id: (u32, u16)) {
+        let base = doc.get_object(id).unwrap().as_stream().unwrap();
+        let bw = base.dict.get(b"Width").unwrap().as_i64().unwrap();
+        let bh = base.dict.get(b"Height").unwrap().as_i64().unwrap();
+        let mask = doc
+            .get_object(mask_ref(doc, id, b"SMask"))
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(mask.dict.get(b"Width").unwrap().as_i64().unwrap(), bw);
+        assert_eq!(mask.dict.get(b"Height").unwrap().as_i64().unwrap(), bh);
+        assert_eq!(
+            mask.dict.get(b"Filter").unwrap().as_name().unwrap(),
+            b"FlateDecode"
+        );
+        assert_eq!(
+            mask.dict.get(b"ColorSpace").unwrap().as_name().unwrap(),
+            b"DeviceGray"
+        );
+    }
+
+    fn raw_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn stream_object(dict: &[u8], data: &[u8]) -> Vec<u8> {
+        let prefix = dict.strip_suffix(b">>").expect("dict must end with >>");
+        let mut out = prefix.to_vec();
+        out.extend_from_slice(format!(" /Length {} >>\nstream\n", data.len()).as_bytes());
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\nendstream");
+        out
+    }
+
+    /// One-page PDF whose sole image is `/Im0`, placed at 72 dpi.
+    fn one_image_pdf(dims: (u32, u32), color: &str, extra: &str, data: &[u8]) -> Vec<u8> {
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", b"q 200 0 0 100 0 0 cm /Im0 Do Q\n"),
+            stream_object(
+                format!(
+                    "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {} /BitsPerComponent 8 /Filter /FlateDecode{} >>",
+                    dims.0, dims.1, color, extra
+                )
+                .as_bytes(),
+                data,
+            ),
+        ];
+        raw_pdf(&objects)
+    }
+
+    /// DCT-independent masked PDF: a 200x100 Flate base with a tiny 1x1 SMask
+    /// whose re-encoded plane necessarily grows when the base is downsampled.
+    fn tiny_smask_pdf() -> Vec<u8> {
+        let base = deflate(&vec![100u8; 200 * 100 * 3]).unwrap();
+        let mask = deflate(&[128]).unwrap();
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            stream_object(b"<< >>", b"q 200 0 0 100 0 0 cm /Im0 Do Q\n"),
+            stream_object(
+                b"<< /Type /XObject /Subtype /Image /Width 200 /Height 100 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /SMask 6 0 R >>",
+                &base,
+            ),
+            stream_object(
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode >>",
+                &mask,
+            ),
+        ];
+        raw_pdf(&objects)
+    }
+
     #[test]
     fn rewrites_dct_images_and_preserves_page_count() {
         let mut doc = lopdf::Document::load(fixture("scanned.pdf")).unwrap();
@@ -762,6 +951,7 @@ mod tests {
         let mut doc = lopdf::Document::load(fixture("smask.pdf")).unwrap();
         let a = analyse(&doc);
         let smask_before = first_smask_len(&doc, &a);
+        assert!(smask_before > 0, "fixture has no smask");
         tier1(
             &mut doc,
             &a,
@@ -773,7 +963,8 @@ mod tests {
         .unwrap();
         let smask_after = first_smask_len(&doc, &a);
         assert!(smask_after > 0, "smask was dropped");
-        assert!(smask_after <= smask_before);
+        // The mask may grow when re-encoded; it must still match the base.
+        assert_smask_matches_base(&doc, a.images[0].obj_id);
     }
 
     #[test]
@@ -946,6 +1137,7 @@ mod tests {
             .unwrap();
         let id = a.images[idx].obj_id;
         let smask_before = first_smask_len(&doc, &a);
+        assert!(smask_before > 0, "fixture has no smask");
         tier1(
             &mut doc,
             &a,
@@ -962,7 +1154,7 @@ mod tests {
         );
         assert!(img.dict.get(b"SMask").is_ok());
         assert!(first_smask_len(&doc, &a) > 0);
-        assert!(first_smask_len(&doc, &a) <= smask_before);
+        assert_smask_matches_base(&doc, id);
     }
 
     #[test]
@@ -1008,6 +1200,161 @@ mod tests {
                 .unwrap()
                 .content,
             before
+        );
+    }
+
+    #[test]
+    fn rejects_non_identity_decode_instead_of_rendering_it_wrong() {
+        // /Decode [1 0] inverts gray samples. Ignoring it would produce a
+        // visually different image while claiming success.
+        let pdf = one_image_pdf(
+            (4, 4),
+            "/DeviceGray",
+            " /Decode [1 0]",
+            &deflate(&vec![0u8; 16]).unwrap(),
+        );
+        let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let a = analyse(&doc);
+        let err = tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 92,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("Decode"),
+            "expected an explicit /Decode error, got {err:#}"
+        );
+    }
+
+    #[test]
+    fn identity_decode_is_removed_from_rewritten_stream() {
+        let pdf = one_image_pdf(
+            (4, 4),
+            "/DeviceGray",
+            " /Decode [0 1]",
+            &deflate(&vec![0u8; 16]).unwrap(),
+        );
+        let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let a = analyse(&doc);
+        tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 92,
+            },
+        )
+        .unwrap();
+        let img = doc
+            .get_object(a.images[0].obj_id)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert!(img.dict.get(b"Decode").is_err());
+        assert_eq!(
+            img.dict.get(b"Filter").unwrap().as_name().unwrap(),
+            b"DCTDecode"
+        );
+    }
+
+    #[test]
+    fn smask_dimensions_follow_base_even_when_reencode_grows() {
+        let mut doc = lopdf::Document::load_mem(&tiny_smask_pdf()).unwrap();
+        let a = analyse(&doc);
+        let base_id = a.images[0].obj_id;
+        let mask_id = mask_ref(&doc, base_id, b"SMask");
+        let original_mask_bytes = doc
+            .get_object(mask_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .len();
+
+        tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 40.0,
+                quality: 75,
+            },
+        )
+        .unwrap();
+        assert_smask_matches_base(&doc, base_id);
+        let base = doc.get_object(base_id).unwrap().as_stream().unwrap();
+        let bw = base.dict.get(b"Width").unwrap().as_i64().unwrap() as usize;
+        let bh = base.dict.get(b"Height").unwrap().as_i64().unwrap() as usize;
+        assert!(bw < 200 && bh < 100, "base was not downsampled");
+        // The 1x1 source mask compressed to a handful of bytes; the resized
+        // plane necessarily re-encodes larger. Growth must not leave the mask
+        // describing the pre-downsample rectangle.
+        assert!(
+            deflate(&vec![128u8; bw * bh]).unwrap().len() > original_mask_bytes,
+            "this test needs a scenario where the mask re-encode grows"
+        );
+        let alpha = decode_xobject(&doc, mask_id);
+        assert_eq!((alpha.w, alpha.h), (bw as u32, bh as u32));
+        assert_eq!(alpha.rgba.len(), bw * bh * 4);
+    }
+
+    #[test]
+    fn hostile_decodeparms_columns_error_without_panic() {
+        for predictor in [2, 15] {
+            let extra = format!(
+                " /DecodeParms << /Predictor {predictor} /Columns 9223372036854775807 /Colors 3 /BitsPerComponent 8 >>"
+            );
+            let pdf = one_image_pdf(
+                (4, 4),
+                "/DeviceRGB",
+                &extra,
+                &deflate(&vec![0u8; 64]).unwrap(),
+            );
+            let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
+            let a = analyse(&doc);
+            let err = tier1(
+                &mut doc,
+                &a,
+                &Tier1Cfg {
+                    target_dpi: 150.0,
+                    quality: 75,
+                },
+            )
+            .unwrap_err();
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("overflow") || msg.contains("exceeds") || msg.contains("too short"),
+                "predictor {predictor}: unexpected error {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn tiny_stream_with_huge_dimensions_is_rejected() {
+        let pdf = one_image_pdf(
+            (100_000, 100_000),
+            "/DeviceRGB",
+            "",
+            &deflate(&[0u8; 16]).unwrap(),
+        );
+        let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let a = analyse(&doc);
+        let err = tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+        )
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("limit") || msg.contains("overflow"),
+            "expected a bounded-allocation error, got {err:#}"
         );
     }
 }
