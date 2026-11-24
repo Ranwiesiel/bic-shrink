@@ -23,3 +23,6 @@ oxipng = { workspace = true }
 # webp wraps libwebp (native C) and must not run its build script on wasm;
 # encode_webp has an explicit error-returning wasm stub instead.
 webp = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
