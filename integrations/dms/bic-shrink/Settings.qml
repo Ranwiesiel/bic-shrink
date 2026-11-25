@@ -31,6 +31,18 @@ PluginSettings {
     }
 
     SelectionSetting {
+        settingKey: "defaultTarget"
+        label: "Default target"
+        description: "Default target size for widget drops and file picker"
+        options: [
+            { label: "500 KB", value: "500k" },
+            { label: "1 MB", value: "1m" },
+            { label: "2 MB", value: "2m" }
+        ]
+        defaultValue: "500k"
+    }
+
+    SelectionSetting {
         settingKey: "policy"
         label: "Compression policy"
         description: "Auto lets bic choose; document favours text, photo favours images"

@@ -1,7 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import qs.Common
 import qs.Services
+import qs.Widgets
+import "engine.js" as Engine
 import "parser.js" as Parser
 
 QtObject {
@@ -20,10 +23,109 @@ QtObject {
     property string policy: "auto"
     property bool allowLowerQuality: false
 
-    property var pendingWarning: null
+    property var pendingWarning: pendingWarningVar.value ?? null
     property var confirmedWarnings: []
 
     signal itemsChanged
+
+    property PluginGlobalVar pendingWarningVar: PluginGlobalVar {
+        varName: "pendingWarning"
+        defaultValue: null
+        onValueChanged: {
+            root.pendingWarning = root.pendingWarningVar.value ?? null;
+            root.itemsChanged();
+            root.requestUpdate();
+        }
+    }
+
+    readonly property var engine: Engine.createEngine({
+        pluginId: root.pluginId,
+        parser: Parser,
+        run: function (argv, timeoutMs, callback) {
+            Proc.runCommand(null, argv, callback, 0, timeoutMs, root);
+        },
+        notify: function (title, message, isError) {
+            if (isError) {
+                ToastService.showError(title, message);
+            } else {
+                ToastService.showInfo(title, message);
+            }
+        },
+        getSetting: function (key, defaultValue) {
+            if (key === "bicBinary")
+                return root.bicBinary;
+            if (key === "outDir")
+                return root.outDir;
+            if (key === "lastCustomTarget")
+                return root.lastCustomTarget;
+            if (key === "policy")
+                return root.policy;
+            if (key === "allowLowerQuality")
+                return root.allowLowerQuality;
+            if (root.pluginService) {
+                var val = root.pluginService.loadPluginData(root.pluginId, key, defaultValue);
+                return val !== null && val !== undefined ? val : defaultValue;
+            }
+            return defaultValue;
+        },
+        getPending: function () {
+            return pendingWarningVar.value ?? null;
+        },
+        setPending: function (val) {
+            pendingWarningVar.set(val);
+        },
+        onResult: function (report, exitCode) {
+            root.busy = false;
+
+            if (exitCode === 124) {
+                root.confirmedWarnings = [];
+                var timeoutLine = Parser.formatReport({}, 124);
+                ToastService.showError(timeoutLine.title, timeoutLine.message);
+                return;
+            }
+
+            if (!report || !report.files || report.files.length === 0) {
+                root.confirmedWarnings = [];
+                if (exitCode === 2 || exitCode === 3 || exitCode === 4) {
+                    var codeLine = Parser.formatReport({}, exitCode);
+                    ToastService.showError(codeLine.title, codeLine.message);
+                } else {
+                    ToastService.showError("Compression interrupted", "The compression process did not finish (exit code " + String(exitCode) + ").");
+                }
+                return;
+            }
+
+            var file = report.files[0];
+            var line = Parser.formatReport(report, exitCode);
+            var warnings = root.unconfirmedWarnings(Parser.reportWarnings(report));
+            var message = line.message;
+
+            if (file.output !== null && file.output !== undefined && String(file.output) !== "")
+                message += " → " + String(file.output);
+            if (warnings.length > 0)
+                message += " " + root.warningSummary(warnings);
+
+            root.lastResult = {
+                output: file.output === null || file.output === undefined ? "" : String(file.output),
+                input: file.input === null || file.input === undefined ? "" : String(file.input),
+                reached: file.reached === true,
+                outBytes: typeof file.out_bytes === "number" ? file.out_bytes : 0
+            };
+            root.confirmedWarnings = [];
+            root.itemsChanged();
+            root.requestUpdate();
+
+            if (exitCode === 2 || exitCode === 3 || exitCode === 4)
+                ToastService.showError(line.title, message);
+            else
+                ToastService.showInfo(line.title, message);
+        },
+        openConfirmation: function () {
+            root.itemsChanged();
+            root.requestUpdate();
+            Quickshell.execDetached(["dms", "ipc", "call", "launcher", "openQuery", "!shrink continue"]);
+        }
+    })
 
     Component.onCompleted: {
         loadSettings();
@@ -78,10 +180,6 @@ QtObject {
             root.pluginService.requestLauncherUpdate(root.pluginId);
     }
 
-    function binary() {
-        return root.bicBinary === "" ? "bic" : root.bicBinary;
-    }
-
     function makeItem(name, icon, comment, action) {
         return {
             name: name,
@@ -130,11 +228,13 @@ QtObject {
 
         var items = [];
 
+        var pendingItem = root.pendingWarningItem();
+
         // DMS closes the launcher after executeItem, so the post-probe warning
         // is delivered as a dedicated query the user reopens explicitly.
         if (text.toLowerCase() === "continue") {
-            if (root.pendingWarning)
-                items.push(root.pendingWarning.item);
+            if (pendingItem)
+                items.push(pendingItem);
             else
                 items.push(makeItem("Nothing to continue", "material:info", "Run a compression first.", "hint:"));
             return items;
@@ -156,13 +256,32 @@ QtObject {
             }
         }
 
-        if (root.pendingWarning && (result.kind === "hint" || root.pendingWarning.path === result.path))
-            items.unshift(root.pendingWarning.item);
+        if (pendingItem && (result.kind === "hint" || root.pendingWarningMatches(result.path)))
+            items.unshift(pendingItem);
 
         if (root.lastResult && root.lastResult.output)
             items.push(makeItem("Open folder", "material:folder_open", root.lastResult.output, "folder:" + root.lastResult.output));
 
         return items;
+    }
+
+    function pendingWarningItem() {
+        var p = root.pendingWarning;
+        if (!p || !p.paths || p.paths.length === 0)
+            return null;
+        var firstPath = p.paths[0];
+        var warnings = p.warnings || [];
+        var parts = [];
+        for (var i = 0; i < warnings.length; i++)
+            parts.push(Parser.warningText(warnings[i]));
+        parts.push("Choose Continue to compress anyway.");
+        var comment = parts.join(" ");
+        return makeItem("Continue with warnings", "material:warning", comment, Parser.makeAction("continue", p.targetBytes, firstPath));
+    }
+
+    function pendingWarningMatches(path) {
+        var p = root.pendingWarning;
+        return p && p.paths && p.paths.indexOf(path) !== -1;
     }
 
     function executeItem(item) {
@@ -208,153 +327,31 @@ QtObject {
             }
             root.takeConfirmedWarnings(parsed.path);
             root.busy = true;
-            root.runCompress(parsed.targetBytes, parsed.path);
+            root.engine.confirm();
             return;
         }
 
-        root.startPreflight(parsed.targetBytes, parsed.path);
-    }
-
-    function takeConfirmedWarnings(path) {
-        if (root.pendingWarning && root.pendingWarning.path === path)
-            root.confirmedWarnings = root.pendingWarning.warnings.slice();
-        else
-            root.confirmedWarnings = [];
-        root.pendingWarning = null;
-    }
-
-    function startPreflight(targetBytes, path) {
         if (root.busy) {
             ToastService.showInfo("Busy", "A compression is already running.");
             return;
         }
 
         root.busy = true;
-        root.pendingWarning = null;
         root.confirmedWarnings = [];
-
-        Proc.runCommand(null, [binary(), "probe", "--json", "--", path], function (stdout, exitCode) {
-            if (exitCode !== 0) {
-                root.busy = false;
-                if (exitCode === 124)
-                    ToastService.showError("Probe interrupted", "bic probe timed out after 15 seconds.");
-                else
-                    ToastService.showError("Probe failed", "bic could not probe this path (exit code " + String(exitCode) + ").");
-                return;
-            }
-
-            var probe = null;
-            try {
-                probe = JSON.parse(String(stdout === null || stdout === undefined ? "" : stdout));
-            } catch (e) {
-                probe = null;
-            }
-
-            if (!probe) {
-                root.busy = false;
-                ToastService.showError("Probe failed", "bic probe did not return a readable report.");
-                return;
-            }
-
-            if (probe.encrypted === true) {
-                root.busy = false;
-                ToastService.showError("Compression refused", Parser.warningText("encrypted"));
-                return;
-            }
-
-            var warnings = Parser.probeWarnings(probe);
-            if (warnings.length > 0) {
-                var parts = [];
-                for (var i = 0; i < warnings.length; i++)
-                    parts.push(Parser.warningText(warnings[i]));
-                parts.push("Choose Continue to compress anyway.");
-
-                var comment = parts.join(" ");
-                root.pendingWarning = {
-                    path: path,
-                    targetBytes: targetBytes,
-                    warnings: warnings,
-                    item: makeItem("Continue with warnings", "material:warning", comment, Parser.makeAction("continue", targetBytes, path))
-                };
-                root.busy = false;
-                root.itemsChanged();
-                root.requestUpdate();
-                ToastService.showInfo("Warnings found", comment + " Choose Continue in the reopened launcher to proceed.");
-                Quickshell.execDetached(["dms", "ipc", "call", "launcher", "openQuery", "!shrink continue"]);
-                return;
-            }
-
-            root.runCompress(targetBytes, path);
-        }, 0, 15000, root);
+        root.pendingWarningVar.set(null);
+        ToastService.showInfo("Compressing", displayName(parsed.path));
+        var started = root.engine.start([parsed.path], parsed.targetBytes);
+        if (!started) {
+            root.busy = false;
+        }
     }
 
-    function runCompress(targetBytes, path) {
-        var argv = [binary(), "compress", "--target", String(targetBytes), "--json"];
-
-        if (root.policy !== "auto")
-            argv.push("--policy", root.policy);
-        if (root.allowLowerQuality)
-            argv.push("--allow-lower-quality");
-        if (root.outDir !== "")
-            argv.push("--out-dir", root.outDir);
-        argv.push("--");
-        argv.push(path);
-
-        ToastService.showInfo("Compressing", displayName(path));
-
-        Proc.runCommand(null, argv, function (stdout, exitCode) {
-            root.busy = false;
-
-            if (exitCode === 124) {
-                root.confirmedWarnings = [];
-                var timeoutLine = Parser.formatReport({}, 124);
-                ToastService.showError(timeoutLine.title, timeoutLine.message);
-                return;
-            }
-
-            var report = null;
-            try {
-                report = JSON.parse(String(stdout === null || stdout === undefined ? "" : stdout));
-            } catch (e) {
-                report = null;
-            }
-
-            if (!report || !report.files || report.files.length === 0) {
-                root.confirmedWarnings = [];
-                if (exitCode === 2 || exitCode === 3 || exitCode === 4) {
-                    var codeLine = Parser.formatReport({}, exitCode);
-                    ToastService.showError(codeLine.title, codeLine.message);
-                } else {
-                    ToastService.showError("Compression interrupted", "The compression process did not finish (exit code " + String(exitCode) + ").");
-                }
-                return;
-            }
-
-            var file = report.files[0];
-            var line = Parser.formatReport(report, exitCode);
-            var warnings = root.unconfirmedWarnings(Parser.reportWarnings(report));
-            var message = line.message;
-
-            if (file.output !== null && file.output !== undefined && String(file.output) !== "")
-                message += " → " + String(file.output);
-            if (warnings.length > 0)
-                message += " " + root.warningSummary(warnings);
-
-            root.lastResult = {
-                output: file.output === null || file.output === undefined ? "" : String(file.output),
-                input: file.input === null || file.input === undefined ? "" : String(file.input),
-                reached: file.reached === true,
-                outBytes: typeof file.out_bytes === "number" ? file.out_bytes : 0
-            };
+    function takeConfirmedWarnings(path) {
+        var p = root.pendingWarning;
+        if (p && p.paths && p.paths.indexOf(path) !== -1)
+            root.confirmedWarnings = (p.warnings || []).slice();
+        else
             root.confirmedWarnings = [];
-            root.itemsChanged();
-            root.requestUpdate();
-
-            if (exitCode === 2 || exitCode === 3 || exitCode === 4)
-                ToastService.showError(line.title, message);
-            else
-                ToastService.showInfo(line.title, message);
-        }, 0, 120000, root);
     }
 
     function unconfirmedWarnings(warnings) {
