@@ -31,6 +31,7 @@ toml = "0.8"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06"] }
 slint-build = "1.19"
 raw-window-handle = "0.6"
+windows-sys = "0.61"
 assert_cmd = "2" 
 
 [profile.release]

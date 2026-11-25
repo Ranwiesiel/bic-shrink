@@ -1,5 +1,6 @@
 mod argv;
 mod config;
+mod drop;
 mod job;
 mod state;
 mod trace;
@@ -23,7 +24,8 @@ use crate::config::Config;
 
 /// State owned by the UI thread. The pump folds channels into `view` and
 /// stores the terminal report for the process exit code; `sync_window` reads
-/// only `view`, so Task 9 can add its channel without touching either side.
+/// only `view`, so draining the drop channel can start a job without touching
+/// either side.
 #[derive(Default)]
 struct UiState {
     view: ViewState,
@@ -84,8 +86,9 @@ fn bind_custom_inputs(app: &AppWindow, state: &ViewState, config: &Config) {
 }
 
 /// Drain one channel in emission order into the shared UI state. The timer
-/// and the shutdown path both use this, so a second channel (Task 9's drop
-/// paths) only needs another call here and in the timer closure.
+/// and the shutdown path both use this. Dropped paths are a different kind of
+/// input (a new job, not a state event), so they are drained in the timer
+/// closure rather than through this fold.
 fn drain_progress(rx: &mut mpsc::Receiver<Progress>, ui: &mut UiState) {
     // `try_recv` preserves emission order. Fold the whole batch before the
     // caller binds it to Slint: that is what keeps a §7.5 Warning visible
@@ -226,11 +229,14 @@ fn main() {
     app.show().expect("bic-gui: cannot show window");
     trace.checkpoint("surface");
 
-    // One repeating UI timer drains every GUI-bound channel. Task 9 adds the
-    // drop-path receiver in this same closure; neither the fold nor the
-    // binding step needs to change for a second `sync_channel`.
+    // One repeating UI timer drains every GUI-bound channel. The drop channel
+    // carries whole `Vec<PathBuf>` batches from the Win32 callback; bounding it
+    // keeps that callback non-blocking. Neither the fold nor the binding step
+    // needs to change for a second `sync_channel`.
     let (progress_tx, progress_rx) = mpsc::sync_channel(256);
     let progress_rx = Rc::new(RefCell::new(progress_rx));
+    let (drop_tx, drop_rx) = mpsc::sync_channel::<Vec<PathBuf>>(16);
+    let drop_rx = Rc::new(RefCell::new(drop_rx));
     let ui_state = Rc::new(RefCell::new(UiState {
         view,
         final_report: None,
@@ -239,13 +245,46 @@ fn main() {
     // Held so a single-shot timer is not dropped before it fires; replaced
     // (cancelling the old one) whenever a new job starts.
     let auto_close = Rc::new(RefCell::new(None::<Timer>));
+    let job_slot = Rc::new(RefCell::new(None::<job::JobHandle>));
 
     let pump_state = ui_state.clone();
     let pump_rx = progress_rx.clone();
     let pump_app = app.as_weak();
     let pump_auto_close = auto_close.clone();
+    // Dropped files start a job directly, so the pump needs the same inputs
+    // as the first-frame worker start.
+    let pump_drop_rx = drop_rx.clone();
+    let pump_drop_config = config.clone();
+    let pump_drop_tx = progress_tx.clone();
+    let pump_drop_slot = job_slot.clone();
     let pump_timer = Timer::default();
     pump_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        // Drain outside the UI-state borrow: `start_job` resets the per-job
+        // view and the terminal report before it spawns the worker.
+        let mut dropped = Vec::new();
+        {
+            let rx = pump_drop_rx.borrow_mut();
+            while let Ok(paths) = rx.try_recv() {
+                dropped.push(paths);
+            }
+        }
+        for paths in dropped {
+            if paths.is_empty() {
+                continue;
+            }
+            // Same unattended mapping as `--preset`: the saved target and
+            // policy, started immediately. Dropping never opens Custom.
+            let target = parse_target(&pump_drop_config.borrow().last_custom_target)
+                .unwrap_or(job::DEFAULT_TARGET);
+            start_job(
+                Launch::Preset { target, paths },
+                &pump_drop_config.borrow(),
+                &pump_drop_tx,
+                &pump_drop_slot,
+                &pump_state,
+            );
+        }
+
         let mut state = pump_state.borrow_mut();
         let had_auto_close = state
             .view
@@ -284,17 +323,25 @@ fn main() {
     trace.checkpoint("frame_submit");
     let first_frame_trace = trace.clone();
     let timer_app = app.as_weak();
-    let job_slot = Rc::new(RefCell::new(None::<job::JobHandle>));
     let frame_job_slot = job_slot.clone();
     let frame_ui = ui_state.clone();
     let frame_config = config.clone();
     let frame_tx = progress_tx.clone();
     let frame_launch = launch.clone();
     let frame_unattended = !matches!(frame_launch, Launch::Custom { .. });
+    let frame_drop_tx = drop_tx.clone();
     Timer::single_shot(Duration::from_millis(1), move || {
         first_frame_trace.checkpoint("frame_present");
         if let Some(app) = timer_app.upgrade() {
             sync_window(&app, &frame_ui.borrow().view);
+            // Slint creates the native handle on the first event-loop
+            // iteration after show(), so it is available at this checkpoint.
+            // Non-Windows builds report no drop support and install a no-op.
+            if drop::is_supported() {
+                if let Err(err) = drop::install(&app.window(), frame_drop_tx.clone()) {
+                    eprintln!("bic-gui: cannot install drop hook: {err:#}");
+                }
+            }
         }
         // Engine work is spawned here and nowhere before this checkpoint.
         // Custom mode waits for Compress so the user can choose a target and
