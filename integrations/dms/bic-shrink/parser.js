@@ -109,6 +109,10 @@ function parseAction(action) {
 
 function parseQuery(query, home, lastCustomTarget) {
     var text = String(query === null || query === undefined ? "" : query).trim();
+    // Depending on the launcher path, the trigger word may still be present in
+    // the query passed to getItems. Strip it so the grammar works for
+    // "shrink <path>", "!shrink <path>", and plain "<path>" alike.
+    text = text.replace(/^!?shrink\s+/i, "").trim();
     if (text === "") {
         return {kind: "hint", message: HINT_MESSAGE};
     }

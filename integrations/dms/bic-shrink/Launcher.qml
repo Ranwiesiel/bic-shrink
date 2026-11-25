@@ -128,15 +128,28 @@ QtObject {
             return [makeItem("Home directory unavailable", "material:error", "HOME is not set. Use an absolute path.", "error:Cannot expand ~ because HOME is not set. Use an absolute path.")];
         }
 
-        var result = Parser.parseQuery(text, root.homeDir, root.lastCustomTarget);
         var items = [];
+
+        // DMS closes the launcher after executeItem, so the post-probe warning
+        // is delivered as a dedicated query the user reopens explicitly.
+        if (text.toLowerCase() === "continue") {
+            if (root.pendingWarning)
+                items.push(root.pendingWarning.item);
+            else
+                items.push(makeItem("Nothing to continue", "material:info", "Run a compression first.", "hint:"));
+            return items;
+        }
+
+        var result = Parser.parseQuery(text, root.homeDir, root.lastCustomTarget);
 
         if (result.kind === "hint") {
             items.push(makeItem("Built-in Compress", "material:compress", result.message, "hint:"));
         } else if (result.kind === "error") {
             items.push(makeItem("Built-in Compress", "material:error", result.message, "error:" + result.message));
         } else if (result.kind === "direct") {
-            items.push(makeItem("Compress to " + String(result.targetBytes) + " bytes", "material:compress", result.path, result.action));
+            // DMS scores plugin results against the query text, so keep the
+            // typed target token in the item name or the launcher filters it out.
+            items.push(makeItem("Compress " + text, "material:compress", result.path, result.action));
         } else if (result.kind === "presets") {
             for (var i = 0; i < result.items.length; i++) {
                 items.push(makeItem(result.items[i].label, "material:compress", result.path, result.items[i].action));
@@ -266,7 +279,8 @@ QtObject {
                 root.busy = false;
                 root.itemsChanged();
                 root.requestUpdate();
-                ToastService.showInfo("Warnings found", comment + " Reopen the launcher and choose Continue with warnings to proceed.");
+                ToastService.showInfo("Warnings found", comment + " Choose Continue in the reopened launcher to proceed.");
+                Quickshell.execDetached(["dms", "ipc", "call", "launcher", "openQuery", "!shrink continue"]);
                 return;
             }
 
