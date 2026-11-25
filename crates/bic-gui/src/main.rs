@@ -10,8 +10,9 @@ use std::time::Duration;
 use trace::{SystemClock, Trace, CHECKPOINTS};
 
 /// Copy a `ViewState` into the Slint properties. The event fold stays pure;
-/// Task 7's timer will call this after draining each `Progress` batch.
-fn sync_window(app: &AppWindow, state: &ViewState) {
+/// Task 7's timer will call this with accumulated state after draining each
+/// `Progress` batch. Crate-visible so that pump can reuse it directly.
+pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
     app.set_file_name(
         state
             .files
@@ -29,14 +30,14 @@ fn sync_window(app: &AppWindow, state: &ViewState) {
     app.set_custom_visible(state.custom_visible);
     app.set_stopping(state.stopping);
     app.set_allow_lower(state.allow_lower);
-    app.set_result_text(
-        state
-            .result
-            .as_ref()
-            .map(|result| result.summary.as_str())
-            .unwrap_or("")
-            .into(),
-    );
+    // An unreachable message and a §7.5 warning can be visible at once: the
+    // warning owns `warning-text`, so the closest-achievable text goes here.
+    let result_text = state
+        .unreachable_text
+        .as_deref()
+        .or_else(|| state.result.as_ref().map(|result| result.summary.as_str()))
+        .unwrap_or("");
+    app.set_result_text(result_text.into());
     app.set_show_folder_visible(state.show_folder);
     if state.target_bytes > 0 {
         app.set_target_text(target_label(state.target_bytes).into());

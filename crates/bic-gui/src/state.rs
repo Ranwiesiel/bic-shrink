@@ -24,7 +24,10 @@ pub struct ResultView {
 #[derive(Debug, Clone, Default)]
 pub struct ViewState {
     pub files: Vec<FileView>,
+    /// Reserved exclusively for §7.5 warning labels; never overwritten by
+    /// the unreachable message (signed PDFs can be both).
     pub warning: Option<String>,
+    pub unreachable_text: Option<String>,
     pub stage: Option<StageName>,
     pub try_harder: bool,
     pub custom_visible: bool,
@@ -52,6 +55,7 @@ pub fn apply(state: &mut ViewState, event: Progress) {
             state.warning = None;
             state.stage = None;
             state.result = None;
+            state.unreachable_text = None;
             state.try_harder = false;
             state.show_folder = false;
         }
@@ -74,9 +78,11 @@ pub fn apply(state: &mut ViewState, event: Progress) {
             }
             if report.status == Status::Unreachable {
                 // Spec §7.4: closest-achievable message, Try harder…, Cancel,
-                // and never a success result or a folder button.
+                // and never a success result or a folder button. The §7.5
+                // `warning` label stays untouched — a signed PDF can be both
+                // warned about and unreachable (controller ruling).
                 state.try_harder = true;
-                state.warning = Some(unreachable_summary(&report));
+                state.unreachable_text = Some(unreachable_summary(&report));
             }
         }
         Progress::Finished(job) => apply_job_report(state, &job),
@@ -224,6 +230,15 @@ mod tests {
     fn unreachable_opens_try_harder() {
         let mut state = ViewState::default();
         start(&mut state);
+        // A signed PDF that cannot reach target is a core use case: the §7.5
+        // warning and the §7.4 closest-achievable message must coexist.
+        apply(
+            &mut state,
+            Progress::Warning {
+                index: 0,
+                warnings: vec![Warning::SignatureInvalidated],
+            },
+        );
         let mut report = file_report(Status::Unreachable);
         report.min_achievable_bytes = Some(610_000);
         apply(&mut state, Progress::FileFinished { index: 0, report });
@@ -232,8 +247,9 @@ mod tests {
         assert!(state.result.is_none());
         assert!(!state.show_folder);
         assert_eq!(state.files[0].status, Some(Status::Unreachable));
+        assert_eq!(state.warning.as_deref(), Some("signature invalidated"));
         let summary = state
-            .warning
+            .unreachable_text
             .as_deref()
             .expect("no closest-achievable summary");
         assert!(summary.contains("Closest is"), "{summary}");
