@@ -1,2 +1,7 @@
-# PDF fixtures are binary: never apply line-ending conversion on commit/checkout.
+# All checked-in fixtures are binary: never apply line-ending conversion on
+# commit/checkout. A converted PNG magic byte looked like UnsupportedFormat in
+# the corpus test, so this is correctness, not cosmetics.
 *.pdf binary
+*.png binary
+*.jpg binary
+*.webp binary
