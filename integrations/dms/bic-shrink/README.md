@@ -62,8 +62,9 @@ Before compressing, the plugin runs `bic probe --json -- <path>`:
 - **Digitally signed** PDFs and **animated** WebP files produce a warning. No
   compression starts until you confirm.
 - The warning toast explains what will be lost. The shell closes the launcher
-  after a selection, so reopen it with `!shrink` and choose **Continue with
-  warnings** to proceed.
+  after a selection, so the plugin reopens it automatically at `!shrink continue`;
+  choose **Continue with warnings** there to proceed. You can also type that query
+  yourself later.
 - A clean probe goes straight to compression.
 
 The final report's warnings are shown too, except for warnings already confirmed

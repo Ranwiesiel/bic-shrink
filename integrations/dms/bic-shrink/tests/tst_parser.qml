@@ -15,6 +15,16 @@ TestCase {
         compare(r.items[3].targetBytes, 1048576);
     }
 
+    function test_launcher_trigger_word_is_stripped() {
+        var direct = Parser.parseQuery("shrink 500k /tmp/opencode/dms-smoke/photo.jpg", "/home/me", "1 MB");
+        compare(direct.kind, "direct");
+        compare(direct.targetBytes, 512000);
+        compare(direct.path, "/tmp/opencode/dms-smoke/photo.jpg");
+        var presets = Parser.parseQuery("!shrink /home/me/transcript.pdf", "/home/me", "1 MB");
+        compare(presets.kind, "presets");
+        compare(presets.path, "/home/me/transcript.pdf");
+    }
+
     function test_direct_target_and_decimal_comma() {
         var r = Parser.parseQuery("1,5m /home/me/a b-📄.pdf", "/home/me", "1 MB");
         compare(r.kind, "direct");
