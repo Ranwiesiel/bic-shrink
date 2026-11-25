@@ -905,6 +905,40 @@ mod tests {
         assert!(rep.files[0].output.is_none());
         assert!(!dir.path().join("photo-compressed.jpg").exists());
         assert!(matches!(events.last(), Some(Progress::Finished(_))));
+
+        // A PDF cancelled at a tier boundary takes the same Skipped path:
+        // compress_pdf carries the Cancelled sentinel, not a plain error.
+        let pdf = dir.path().join("scanned.pdf");
+        std::fs::copy(fixture("scanned.pdf"), &pdf).unwrap();
+        let pdf_tok = CancelToken::new();
+        let worker = pdf_tok.clone();
+        let mut pdf_events = Vec::new();
+        let rep = run(
+            &[pdf],
+            &JobOptions {
+                target: 500_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &pdf_tok,
+            &mut |e| {
+                if matches!(
+                    e,
+                    Progress::Stage {
+                        stage: StageName::Searching,
+                        ..
+                    }
+                ) {
+                    worker.cancel();
+                }
+                pdf_events.push(e);
+            },
+        );
+        assert_eq!(rep.files[0].status, Status::Skipped, "{:?}", rep.files[0]);
+        assert!(rep.files[0].output.is_none());
+        assert!(!dir.path().join("scanned-compressed.pdf").exists());
+        assert!(matches!(pdf_events.last(), Some(Progress::Finished(_))));
     }
 
     #[test]

@@ -202,7 +202,7 @@ pub fn tier1(
         }
     }
 
-    rewrite_inline_images(doc, analysis, cfg, &mut stats)?;
+    rewrite_inline_images(doc, analysis, cfg, &mut stats, cancel)?;
 
     Ok(stats)
 }
@@ -218,6 +218,7 @@ fn rewrite_inline_images(
     analysis: &PdfAnalysis,
     cfg: &Tier1Cfg,
     stats: &mut Tier1Stats,
+    cancel: &CancelToken,
 ) -> anyhow::Result<()> {
     if let Some(reason) = &analysis.inline_error {
         anyhow::bail!("{reason}");
@@ -285,6 +286,11 @@ fn rewrite_inline_images(
         });
         let mut patched = original.clone();
         for group in groups {
+            // Inline batches can be long; check before each rewrite so Cancel
+            // is observed here too, not just for image XObjects.
+            if cancel.is_cancelled() {
+                return Err(Cancelled.into());
+            }
             let image = group.image;
             let inline = image.inline.as_ref().context("inline image has no span")?;
             let data_filter = inline.data_filter.as_str();

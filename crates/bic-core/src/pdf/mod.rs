@@ -9,7 +9,7 @@ pub use analyse::{ImageXObject, PdfAnalysis};
 use anyhow::Context as _;
 use lopdf::Document;
 
-use crate::exec::CancelToken;
+use crate::exec::{CancelToken, Cancelled};
 use crate::policy::Policy;
 use crate::report::Params;
 use crate::search::SearchError;
@@ -62,7 +62,12 @@ fn tier2_last_resort(
     analysis: &PdfAnalysis,
 ) -> Result<PdfOutcome, SearchError> {
     let infeasible = || SearchError::Infeasible { min_achievable };
-    if cancel.is_cancelled() || gs_available().is_none() {
+    // Cancellation is not infeasibility: carry the sentinel so exec.rs can
+    // report Status::Skipped. A missing Ghostscript is still Infeasible.
+    if cancel.is_cancelled() {
+        return Err(SearchError::Probe(Cancelled.into()));
+    }
+    if gs_available().is_none() {
         return Err(infeasible());
     }
     let out = match tier2(bytes, dpi, quality) {
@@ -119,9 +124,7 @@ pub fn compress_pdf(
         });
     }
     if cancel.is_cancelled() {
-        return Err(SearchError::Probe(anyhow::anyhow!(
-            "cancelled before tier 1"
-        )));
+        return Err(SearchError::Probe(Cancelled.into()));
     }
     if analysis.images.is_empty() || analysis.image_bytes == 0 {
         return tier2_last_resort(
@@ -174,9 +177,7 @@ pub fn compress_pdf(
     // fresh clone of the tier-0 baseline.
     let probe = |dpi: f32| -> Result<(usize, Vec<u8>), SearchError> {
         if cancel.is_cancelled() {
-            return Err(SearchError::Probe(anyhow::anyhow!(
-                "cancelled during DPI search"
-            )));
+            return Err(SearchError::Probe(Cancelled.into()));
         }
         let mut trial = doc.clone();
         tier1(
@@ -522,6 +523,12 @@ mod tests {
         let src = std::fs::read(fixture("scanned.pdf")).unwrap();
         let cancel = CancelToken::new();
         cancel.cancel();
-        assert!(compress_pdf(&src, 500_000, &policy_for(Class::Document), &cancel).is_err());
+        let err = compress_pdf(&src, 500_000, &policy_for(Class::Document), &cancel).unwrap_err();
+        // The tier-boundary checkpoint must carry the sentinel, not a plain
+        // error, so exec.rs maps it to Status::Skipped.
+        let SearchError::Probe(e) = err else {
+            panic!("expected a probe error carrying Cancelled, got {err:?}");
+        };
+        assert!(e.downcast_ref::<Cancelled>().is_some(), "got {e:#}");
     }
 }
