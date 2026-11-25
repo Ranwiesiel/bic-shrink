@@ -1,0 +1,287 @@
+//! Pure fold from `bic_core::exec::Progress` into a renderable `ViewState`.
+//!
+//! Slint bindings read `ViewState`; they never interpret events directly.
+
+use bic_core::exec::{Progress, StageName};
+use bic_core::report::{FileReport, JobReport, Warning};
+use bic_core::Status;
+
+#[derive(Debug, Clone)]
+pub struct FileView {
+    pub index: usize,
+    pub total: usize,
+    pub name: String,
+    pub status: Option<Status>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResultView {
+    pub reached_all: bool,
+    pub summary: String,
+    pub auto_close: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ViewState {
+    pub files: Vec<FileView>,
+    pub warning: Option<String>,
+    pub stage: Option<StageName>,
+    pub try_harder: bool,
+    pub custom_visible: bool,
+    pub stopping: bool,
+    pub result: Option<ResultView>,
+    pub show_folder: bool,
+    pub target_bytes: u64,
+    pub allow_lower: bool,
+}
+
+/// Fold one engine event into the renderable state. Pure: no I/O, no channel,
+/// no Slint handles. Ordering matters — the caller must feed events in the
+/// order `bic_core::exec` emits them.
+pub fn apply(state: &mut ViewState, event: Progress) {
+    match event {
+        Progress::FileStarted { index, total, path } => {
+            state.files.push(FileView {
+                index,
+                total,
+                name: path.to_string_lossy().into_owned(),
+                status: None,
+            });
+            // A new file supersedes the previous file's transient banner and
+            // result. Later events for this file re-populate them.
+            state.warning = None;
+            state.stage = None;
+            state.result = None;
+            state.try_harder = false;
+            state.show_folder = false;
+        }
+        Progress::Warning { warnings, .. } => {
+            // Spec §7.5: a label, shown before any encoding, not a modal. One
+            // banner slot exists, so the first warning wins.
+            if let Some(warning) = warnings.first() {
+                state.warning = Some(warning_label(warning).to_owned());
+            }
+        }
+        Progress::Stage { stage, .. } => {
+            // Do not clear `warning`: it must stay visible through Encoding
+            // and Finished for this file.
+            state.stage = Some(stage);
+        }
+        Progress::FileFinished { index, report } => {
+            state.target_bytes = report.target_bytes;
+            if let Some(file) = state.files.iter_mut().find(|file| file.index == index) {
+                file.status = Some(report.status.clone());
+            }
+            if report.status == Status::Unreachable {
+                // Spec §7.4: closest-achievable message, Try harder…, Cancel,
+                // and never a success result or a folder button.
+                state.try_harder = true;
+                state.warning = Some(unreachable_summary(&report));
+            }
+        }
+        Progress::Finished(job) => apply_job_report(state, &job),
+    }
+}
+
+/// Exact §7.5 banner strings, as enumerated in the GUI design §5.
+pub fn warning_label(warning: &Warning) -> &'static str {
+    match warning {
+        Warning::SignatureInvalidated => "signature invalidated",
+        Warning::Encrypted => "encrypted",
+        Warning::AnimatedRefused => "animated refused",
+        Warning::UnsupportedFormat => "unsupported format",
+    }
+}
+
+fn apply_job_report(state: &mut ViewState, job: &JobReport) {
+    if let Some(first) = job.files.first() {
+        state.target_bytes = first.target_bytes;
+    }
+    // Statuses come from the fold, not from the final report: a cancelled file
+    // emits no FileFinished event, so its status stays `None` here and can
+    // never be counted as a success.
+    let reached_all = !state.files.is_empty()
+        && state
+            .files
+            .iter()
+            .all(|file| file.status == Some(Status::Ok));
+    let ok = state
+        .files
+        .iter()
+        .filter(|file| file.status == Some(Status::Ok))
+        .count();
+    let total = state
+        .files
+        .first()
+        .map(|file| file.total)
+        .unwrap_or(state.files.len());
+    let summary = format!("Compressed {ok} of {total} files.");
+    state.result = Some(ResultView {
+        reached_all,
+        summary,
+        auto_close: reached_all,
+    });
+    state.show_folder = reached_all;
+}
+
+fn unreachable_summary(report: &FileReport) -> String {
+    let target = format_bytes(report.target_bytes);
+    match report.min_achievable_bytes {
+        Some(min) => format!(
+            "Can't reach {target}. Closest is {} at acceptable quality.",
+            format_bytes(min)
+        ),
+        None => format!(
+            "Can't reach {target}. Even the lowest quality cannot fit it. \
+             Try a smaller page range or fewer images."
+        ),
+    }
+}
+
+/// Binding §10-style human size (decimal KB/MB), matching the §7.4 example
+/// "Can't reach 500 KB. Closest is 610 KB at acceptable quality."
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{} KB", (bytes as f64 / 1_000.0).round() as u64)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bic_core::exec::{Progress, StageName};
+    use bic_core::report::{FileReport, JobReport, Params, Warning};
+    use bic_core::{Class, Status, SCHEMA};
+
+    fn file_report(status: Status) -> FileReport {
+        let reached = status == Status::Ok;
+        FileReport {
+            input: "doc.pdf".into(),
+            output: None,
+            status,
+            in_bytes: 1_000,
+            out_bytes: None,
+            target_bytes: 500_000,
+            reached,
+            min_achievable_bytes: None,
+            policy: Class::Document,
+            params: Params::default(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn job_report(files: Vec<FileReport>) -> JobReport {
+        JobReport {
+            schema: SCHEMA,
+            started_at: "2026-11-25T00:00:00Z".into(),
+            duration_ms: 1,
+            files,
+        }
+    }
+
+    fn start(state: &mut ViewState) {
+        apply(
+            state,
+            Progress::FileStarted {
+                index: 0,
+                total: 1,
+                path: "doc.pdf".into(),
+            },
+        );
+    }
+
+    #[test]
+    fn warning_is_visible_before_encoding() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        apply(
+            &mut state,
+            Progress::Warning {
+                index: 0,
+                warnings: vec![Warning::SignatureInvalidated],
+            },
+        );
+        assert_eq!(state.warning.as_deref(), Some("signature invalidated"));
+        // The warning is a label shown before any work starts, not a modal.
+        assert_eq!(state.stage, None);
+
+        apply(
+            &mut state,
+            Progress::Stage {
+                index: 0,
+                stage: StageName::Encoding,
+            },
+        );
+        assert_eq!(state.warning.as_deref(), Some("signature invalidated"));
+        assert_eq!(state.stage, Some(StageName::Encoding));
+    }
+
+    #[test]
+    fn unreachable_opens_try_harder() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        let mut report = file_report(Status::Unreachable);
+        report.min_achievable_bytes = Some(610_000);
+        apply(&mut state, Progress::FileFinished { index: 0, report });
+
+        assert!(state.try_harder);
+        assert!(state.result.is_none());
+        assert!(!state.show_folder);
+        assert_eq!(state.files[0].status, Some(Status::Unreachable));
+        let summary = state
+            .warning
+            .as_deref()
+            .expect("no closest-achievable summary");
+        assert!(summary.contains("Closest is"), "{summary}");
+        assert!(summary.contains("610 KB"), "{summary}");
+    }
+
+    #[test]
+    fn skipped_file_is_not_reported_as_success() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        apply(
+            &mut state,
+            Progress::FileFinished {
+                index: 0,
+                report: file_report(Status::Skipped),
+            },
+        );
+        apply(
+            &mut state,
+            Progress::Finished(job_report(vec![file_report(Status::Skipped)])),
+        );
+
+        assert_eq!(state.files[0].status, Some(Status::Skipped));
+        let result = state.result.as_ref().expect("no result after Finished");
+        assert!(!result.reached_all);
+        assert!(!result.auto_close);
+        assert!(!state.show_folder);
+    }
+
+    #[test]
+    fn full_success_auto_closes() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        apply(
+            &mut state,
+            Progress::FileFinished {
+                index: 0,
+                report: file_report(Status::Ok),
+            },
+        );
+        apply(
+            &mut state,
+            Progress::Finished(job_report(vec![file_report(Status::Ok)])),
+        );
+
+        let result = state.result.as_ref().expect("no result after Finished");
+        assert!(result.reached_all);
+        assert!(result.auto_close);
+        assert!(state.show_folder);
+    }
+}

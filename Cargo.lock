@@ -500,6 +500,7 @@ dependencies = [
 name = "bic-gui"
 version = "0.1.0"
 dependencies = [
+ "bic-core",
  "raw-window-handle",
  "slint",
  "slint-build",

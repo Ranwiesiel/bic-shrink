@@ -5,6 +5,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+bic-core = { path = "../bic-core" }
 slint.workspace = true
 raw-window-handle.workspace = true
 
