@@ -2,9 +2,13 @@
 //!
 //! Slint bindings read `ViewState`; they never interpret events directly.
 
+use std::path::PathBuf;
+
 use bic_core::exec::{Progress, StageName};
 use bic_core::report::{FileReport, JobReport, Warning};
 use bic_core::Status;
+
+use crate::argv::Launch;
 
 #[derive(Debug, Clone)]
 pub struct FileView {
@@ -36,6 +40,26 @@ pub struct ViewState {
     pub show_folder: bool,
     pub target_bytes: u64,
     pub allow_lower: bool,
+}
+
+/// Build the initial view from the invocation form. Only bare-path launches
+/// open Custom mode; `--request` and `--preset` are unattended and never do.
+pub fn initial_view(launch: &Launch) -> ViewState {
+    ViewState {
+        custom_visible: matches!(launch, Launch::Custom { .. }),
+        ..ViewState::default()
+    }
+}
+
+/// §7.4 "Try harder…": restart with the target that was just reported as
+/// unreachable and unlock lower quality so the engine can search below the
+/// acceptable-quality floor.
+pub fn try_harder_launch(state: &ViewState, paths: &[PathBuf]) -> Launch {
+    Launch::Custom {
+        paths: paths.to_vec(),
+        target: Some(state.target_bytes),
+        allow_lower: true,
+    }
 }
 
 /// Fold one engine event into the renderable state. Pure: no I/O, no channel,
@@ -85,7 +109,11 @@ pub fn apply(state: &mut ViewState, event: Progress) {
                 state.unreachable_text = Some(unreachable_summary(&report));
             }
         }
-        Progress::Finished(job) => apply_job_report(state, &job),
+        Progress::Finished(job) => {
+            // "Stopping…" was a request, not an outcome; the report is.
+            state.stopping = false;
+            apply_job_report(state, &job);
+        }
     }
 }
 
@@ -159,9 +187,11 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::argv::Launch;
     use bic_core::exec::{Progress, StageName};
     use bic_core::report::{FileReport, JobReport, Params, Warning};
     use bic_core::{Class, Status, SCHEMA};
+    use std::path::PathBuf;
 
     fn file_report(status: Status) -> FileReport {
         let reached = status == Status::Ok;
@@ -299,5 +329,45 @@ mod tests {
         assert!(result.reached_all);
         assert!(result.auto_close);
         assert!(state.show_folder);
+    }
+
+    #[test]
+    fn try_harder_prefills_target_and_unlocks_lower_quality() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        let mut report = file_report(Status::Unreachable);
+        report.target_bytes = 500_000;
+        report.min_achievable_bytes = Some(610_000);
+        apply(&mut state, Progress::FileFinished { index: 0, report });
+
+        assert!(state.try_harder);
+        let paths = vec![PathBuf::from("doc.pdf")];
+        match try_harder_launch(&state, &paths) {
+            Launch::Custom {
+                paths: got,
+                target,
+                allow_lower,
+            } => {
+                assert_eq!(got, paths);
+                assert_eq!(target, Some(500_000));
+                assert!(allow_lower);
+            }
+            other => panic!("expected a Custom launch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn custom_visibility_is_driven_by_launch_kind() {
+        let bare = Launch::Custom {
+            paths: vec![PathBuf::from("doc.pdf")],
+            target: None,
+            allow_lower: false,
+        };
+        let preset = Launch::Preset {
+            target: 500_000,
+            paths: vec![PathBuf::from("doc.pdf")],
+        };
+        assert!(initial_view(&bare).custom_visible);
+        assert!(!initial_view(&preset).custom_visible);
     }
 }

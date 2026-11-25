@@ -17,7 +17,7 @@ use crate::argv::Launch;
 use crate::config::Config;
 use crate::trace::{format_line, Clock, SystemClock};
 
-const DEFAULT_TARGET: u64 = 1_048_576;
+pub(crate) const DEFAULT_TARGET: u64 = 1_048_576;
 
 /// Ownership of the engine thread. `cancel` is the cooperative stop handle;
 /// `join` is kept so a completed job can be reaped after the event loop exits.
@@ -37,22 +37,29 @@ impl JobHandle {
     }
 }
 
-/// Map a launch form to engine options. `Launch::Custom`'s own target and
-/// `allow_lower` fields belong to the Try harder panel (Task 8); this fold
-/// always starts a job from the saved config target/policy with `allow_lower`
-/// off.
+/// Map a launch form to engine options. A Custom launch carries the user's
+/// chosen target and allow-lower flag (the Try harder restart pre-fills both);
+/// `target: None` falls back to the saved config target.
 pub fn job_options(launch: &Launch, config: &Config) -> anyhow::Result<(Vec<PathBuf>, JobOptions)> {
-    let (paths, target, policy) = match launch {
+    let (paths, target, policy, allow_lower) = match launch {
         Launch::Request(request) => (
             request.paths.clone(),
             request.target_bytes,
             request.policy.clone(),
+            false,
         ),
-        Launch::Preset { target, paths } => (paths.clone(), *target, config.policy.clone()),
-        Launch::Custom { paths, .. } => (
+        Launch::Preset { target, paths } => (paths.clone(), *target, config.policy.clone(), false),
+        Launch::Custom {
+            paths,
+            target,
+            allow_lower,
+        } => (
             paths.clone(),
-            parse_target(&config.last_custom_target).unwrap_or(DEFAULT_TARGET),
+            target.unwrap_or_else(|| {
+                parse_target(&config.last_custom_target).unwrap_or(DEFAULT_TARGET)
+            }),
             config.policy.clone(),
+            *allow_lower,
         ),
     };
     Ok((
@@ -60,7 +67,7 @@ pub fn job_options(launch: &Launch, config: &Config) -> anyhow::Result<(Vec<Path
         JobOptions {
             target,
             policy,
-            allow_lower: false,
+            allow_lower,
             out_dir: None,
         },
     ))
@@ -241,5 +248,16 @@ mod tests {
         assert_eq!(opts.target, 1_048_576);
         assert_eq!(opts.policy, PolicyChoice::Photo);
         assert!(!opts.allow_lower);
+
+        // A Try harder restart carries an explicit target and unlocks lower
+        // quality; the saved config target must not override either.
+        let restart = Launch::Custom {
+            paths: vec![PathBuf::from("a.pdf")],
+            target: Some(610_000),
+            allow_lower: true,
+        };
+        let (_, opts) = job_options(&restart, &config).unwrap();
+        assert_eq!(opts.target, 610_000);
+        assert!(opts.allow_lower);
     }
 }

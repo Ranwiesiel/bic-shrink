@@ -1,8 +1,9 @@
+import { Button, CheckBox } from "std-widgets.slint";
 import "../assets/NotoSans-Regular.ttf";
 
 export component AppWindow inherits Window {
     width: 420px;
-    height: 180px;
+    height: 420px;
     title: "Built-in Compress";
     default-font-family: "Noto Sans";
 
@@ -38,7 +39,7 @@ export component AppWindow inherits Window {
             font-size: 12px;
         }
         Text {
-            text: root.stage-text;
+            text: root.stopping ? "Stopping…" : root.stage-text;
             font-family: "Noto Sans";
             font-size: 12px;
         }
@@ -63,6 +64,92 @@ export component AppWindow inherits Window {
             font-family: "Noto Sans";
             font-size: 11px;
             visible: root.result-text != "";
+        }
+
+        // Custom mode: all three inputs are user-owned between Compress clicks.
+        if root.custom-visible : VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                Text {
+                    text: "Target:";
+                    font-family: "Noto Sans";
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                TextInput {
+                    text <=> root.target-text;
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                Text {
+                    text: "Policy:";
+                    font-family: "Noto Sans";
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: "auto";
+                    enabled: root.policy-text != "auto";
+                    clicked => { root.policy-text = "auto"; }
+                }
+                Button {
+                    text: "document";
+                    enabled: root.policy-text != "document";
+                    clicked => { root.policy-text = "document"; }
+                }
+                Button {
+                    text: "photo";
+                    enabled: root.policy-text != "photo";
+                    clicked => { root.policy-text = "photo"; }
+                }
+            }
+            CheckBox {
+                text: "Allow lower quality";
+                checked <=> root.allow-lower;
+                enabled: !root.stopping;
+            }
+            HorizontalLayout {
+                Button {
+                    text: "Compress";
+                    enabled: !root.stopping;
+                    clicked => { root.compress-requested(); }
+                }
+                Button {
+                    text: "Cancel";
+                    enabled: !root.stopping;
+                    clicked => { root.cancel-requested(); }
+                }
+            }
+        }
+
+        // A job is running: no Custom panel, no Try harder row and no result
+        // folder button yet. Keep cooperative Cancel reachable mid-job.
+        if !root.custom-visible && !root.try-harder-visible && !root.show-folder-visible : HorizontalLayout {
+            Button {
+                text: "Cancel";
+                enabled: !root.stopping;
+                clicked => { root.cancel-requested(); }
+            }
+        }
+
+        // §7.4 unreachable result: the closest-achievable text is in result-text.
+        if root.try-harder-visible : HorizontalLayout {
+            Button {
+                text: "Try harder…";
+                clicked => { root.try-harder-requested(); }
+            }
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel-requested(); }
+            }
+        }
+
+        if root.show-folder-visible && !root.try-harder-visible : HorizontalLayout {
+            Button {
+                text: "Show in folder";
+                clicked => { root.show-in-folder-requested(); }
+            }
         }
     }
 }

@@ -8,13 +8,18 @@ slint::include_modules!();
 
 use bic_core::exec::{Progress, StageName};
 use bic_core::report::JobReport;
+use bic_ipc::{parse_target, PolicyChoice};
 use slint::{ComponentHandle, Timer, TimerMode};
 use state::ViewState;
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, SyncSender};
 use std::time::Duration;
 use trace::{SystemClock, Trace, CHECKPOINTS};
+
+use crate::argv::Launch;
+use crate::config::Config;
 
 /// State owned by the UI thread. The pump folds channels into `view` and
 /// stores the terminal report for the process exit code; `sync_window` reads
@@ -37,20 +42,21 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
             .unwrap_or("")
             .into(),
     );
-    // A new file clears the previous file's stage; restore the initial label
-    // instead of leaving a stale "Verifying" on screen.
-    app.set_stage_text(
+    // Cooperative cancellation has no stage of its own; it overrides the
+    // label until Progress::Finished supplies the real outcome.
+    let stage_text = if state.stopping {
+        "Stopping…"
+    } else {
         match state.stage {
             Some(stage) => stage_label(stage),
             None => "Starting…",
         }
-        .into(),
-    );
+    };
+    app.set_stage_text(stage_text.into());
     app.set_warning_text(state.warning.as_deref().unwrap_or("").into());
     app.set_try_harder_visible(state.try_harder);
     app.set_custom_visible(state.custom_visible);
     app.set_stopping(state.stopping);
-    app.set_allow_lower(state.allow_lower);
     // An unreachable message and a §7.5 warning can be visible at once: the
     // warning owns `warning-text`, so the closest-achievable text goes here.
     let result_text = state
@@ -60,11 +66,17 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
         .unwrap_or("");
     app.set_result_text(result_text.into());
     app.set_show_folder_visible(state.show_folder);
-    if state.target_bytes > 0 {
-        app.set_target_text(target_label(state.target_bytes).into());
-    }
-    // `policy-text` is a user input owned by Custom mode (Task 8); leave the
-    // Slint default ("auto") intact here.
+    // `target-text`, `policy-text` and `allow-lower` are Custom inputs owned by
+    // the user between Compress clicks. The 16 ms pump must not reset them;
+    // they are written only by `bind_custom_inputs` and Try harder… below.
+}
+
+/// Write the Custom inputs once when the panel opens (or reopens via Try
+/// harder…), never on every pump tick.
+fn bind_custom_inputs(app: &AppWindow, state: &ViewState, config: &Config) {
+    app.set_target_text(target_label(state.target_bytes).into());
+    app.set_policy_text(policy_label(&config.policy).into());
+    app.set_allow_lower(state.allow_lower);
 }
 
 /// Drain one channel in emission order into the shared UI state. The timer
@@ -82,6 +94,35 @@ fn drain_progress(rx: &mut mpsc::Receiver<Progress>, ui: &mut UiState) {
     }
 }
 
+/// Start (or restart) one job. Reset the per-job view and the terminal report
+/// so a Try harder restart cannot inherit the previous attempt's exit code.
+fn start_job(
+    launch: Launch,
+    config: &Config,
+    tx: &SyncSender<Progress>,
+    job_slot: &Rc<RefCell<Option<job::JobHandle>>>,
+    ui: &Rc<RefCell<UiState>>,
+) {
+    {
+        let mut ui = ui.borrow_mut();
+        ui.final_report = None;
+        let view = &mut ui.view;
+        view.files.clear();
+        view.warning = None;
+        view.unreachable_text = None;
+        view.stage = None;
+        view.try_harder = false;
+        view.stopping = false;
+        view.result = None;
+        view.show_folder = false;
+        view.custom_visible = false;
+    }
+    match job::start(launch, config, tx.clone()) {
+        Ok(handle) => *job_slot.borrow_mut() = Some(handle),
+        Err(err) => eprintln!("bic-gui: cannot start job: {err:#}"),
+    }
+}
+
 fn stage_label(stage: StageName) -> &'static str {
     match stage {
         StageName::Analysing => "Analysing",
@@ -96,6 +137,47 @@ fn target_label(bytes: u64) -> String {
         format!("{:.1} MB", bytes as f64 / 1_000_000.0)
     } else {
         format!("{} KB", (bytes as f64 / 1_000.0).round() as u64)
+    }
+}
+
+fn policy_label(policy: &PolicyChoice) -> &'static str {
+    match policy {
+        PolicyChoice::Auto => "auto",
+        PolicyChoice::Document => "document",
+        PolicyChoice::Photo => "photo",
+    }
+}
+
+fn parse_policy(text: &str) -> Option<PolicyChoice> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(PolicyChoice::Auto),
+        "document" => Some(PolicyChoice::Document),
+        "photo" => Some(PolicyChoice::Photo),
+        _ => None,
+    }
+}
+
+fn launch_paths(launch: &Launch) -> Vec<PathBuf> {
+    match launch {
+        Launch::Request(request) => request.paths.clone(),
+        Launch::Preset { paths, .. } | Launch::Custom { paths, .. } => paths.clone(),
+    }
+}
+
+/// Reveal the produced file in the OS file manager. `explorer /select,` on
+/// Windows, `xdg-open` on the parent directory elsewhere. Failure is benign:
+/// it must never affect the job's exit code.
+pub fn open_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let parent = path.parent().unwrap_or(path);
+        let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
     }
 }
 
@@ -118,11 +200,27 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let config = config::Config::load(&config::config_dir());
+    let config_dir = config::config_dir();
+    let config = Rc::new(RefCell::new(Config::load(&config_dir)));
+    let paths = Rc::new(RefCell::new(launch_paths(&launch)));
+
+    let mut view = state::initial_view(&launch);
+    if let Launch::Custom {
+        target,
+        allow_lower,
+        ..
+    } = &launch
+    {
+        view.target_bytes = target.unwrap_or_else(|| {
+            parse_target(&config.borrow().last_custom_target).unwrap_or(job::DEFAULT_TARGET)
+        });
+        view.allow_lower = *allow_lower;
+    }
 
     let app = AppWindow::new().expect("bic-gui: cannot create window");
     trace.checkpoint("ui");
 
+    bind_custom_inputs(&app, &view, &config.borrow());
     app.show().expect("bic-gui: cannot show window");
     trace.checkpoint("surface");
 
@@ -131,16 +229,52 @@ fn main() {
     // binding step needs to change for a second `sync_channel`.
     let (progress_tx, progress_rx) = mpsc::sync_channel(256);
     let progress_rx = Rc::new(RefCell::new(progress_rx));
-    let ui_state = Rc::new(RefCell::new(UiState::default()));
+    let ui_state = Rc::new(RefCell::new(UiState {
+        view,
+        final_report: None,
+    }));
+    // Held so a single-shot timer is not dropped before it fires; replaced
+    // (cancelling the old one) whenever a new job starts.
+    let auto_close = Rc::new(RefCell::new(None::<Timer>));
+
     let pump_state = ui_state.clone();
     let pump_rx = progress_rx.clone();
     let pump_app = app.as_weak();
+    let pump_auto_close = auto_close.clone();
     let pump_timer = Timer::default();
     pump_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         let mut state = pump_state.borrow_mut();
+        let had_auto_close = state
+            .view
+            .result
+            .as_ref()
+            .map(|result| result.auto_close)
+            .unwrap_or(false);
         drain_progress(&mut pump_rx.borrow_mut(), &mut state);
+        let now_auto_close = state
+            .view
+            .result
+            .as_ref()
+            .map(|result| result.auto_close)
+            .unwrap_or(false);
         if let Some(app) = pump_app.upgrade() {
             sync_window(&app, &state.view);
+            if !had_auto_close && now_auto_close {
+                let weak = app.as_weak();
+                let timer = Timer::default();
+                timer.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(1_200),
+                    move || {
+                        if let Some(app) = weak.upgrade() {
+                            let _ = app.hide();
+                        }
+                    },
+                );
+                // Dropping the stored Timer on restart cancels the pending
+                // close, so a second job is never closed by the first one.
+                *pump_auto_close.borrow_mut() = Some(timer);
+            }
         }
     });
 
@@ -149,21 +283,131 @@ fn main() {
     let timer_app = app.as_weak();
     let job_slot = Rc::new(RefCell::new(None::<job::JobHandle>));
     let frame_job_slot = job_slot.clone();
+    let frame_ui = ui_state.clone();
+    let frame_config = config.clone();
+    let frame_tx = progress_tx.clone();
+    let frame_launch = launch.clone();
+    let frame_unattended = !matches!(frame_launch, Launch::Custom { .. });
     Timer::single_shot(Duration::from_millis(1), move || {
         first_frame_trace.checkpoint("frame_present");
         if let Some(app) = timer_app.upgrade() {
-            sync_window(&app, &ViewState::default());
+            sync_window(&app, &frame_ui.borrow().view);
         }
-        // No engine work exists on any other path: the worker is spawned here
-        // and nowhere before this checkpoint.
-        match job::start(launch, &config, progress_tx) {
-            Ok(handle) => *frame_job_slot.borrow_mut() = Some(handle),
-            Err(err) => eprintln!("bic-gui: cannot start job: {err:#}"),
+        // Engine work is spawned here and nowhere before this checkpoint.
+        // Custom mode waits for Compress so the user can choose a target and
+        // policy; `--request` and `--preset` are unattended and start at once.
+        if frame_unattended {
+            start_job(
+                frame_launch,
+                &frame_config.borrow(),
+                &frame_tx,
+                &frame_job_slot,
+                &frame_ui,
+            );
+        }
+    });
+
+    let cancel_ui = ui_state.clone();
+    let cancel_slot = job_slot.clone();
+    app.on_cancel_requested(move || {
+        if let Some(handle) = cancel_slot.borrow().as_ref() {
+            handle.cancel.cancel();
+        }
+        let mut ui = cancel_ui.borrow_mut();
+        ui.view.stopping = true;
+        ui.view.try_harder = false;
+        ui.view.custom_visible = false;
+        // `result` and `final_report` stay untouched: only Progress::Finished
+        // may claim completion and decide the exit code.
+    });
+
+    let harder_app = app.as_weak();
+    let harder_ui = ui_state.clone();
+    let harder_paths = paths.clone();
+    let harder_config = config.clone();
+    let harder_tx = progress_tx.clone();
+    let harder_slot = job_slot.clone();
+    let harder_auto_close = auto_close.clone();
+    app.on_try_harder_requested(move || {
+        let view = harder_ui.borrow().view.clone();
+        let restart = state::try_harder_launch(&view, &harder_paths.borrow());
+        if let Some(app) = harder_app.upgrade() {
+            app.set_target_text(target_label(view.target_bytes).into());
+            app.set_allow_lower(true);
+        }
+        *harder_auto_close.borrow_mut() = None;
+        start_job(
+            restart,
+            &harder_config.borrow(),
+            &harder_tx,
+            &harder_slot,
+            &harder_ui,
+        );
+    });
+
+    let compress_app = app.as_weak();
+    let compress_ui = ui_state.clone();
+    let compress_paths = paths.clone();
+    let compress_config = config.clone();
+    let compress_dir = config_dir.clone();
+    let compress_tx = progress_tx.clone();
+    let compress_slot = job_slot.clone();
+    let compress_auto_close = auto_close.clone();
+    app.on_compress_requested(move || {
+        let Some(app) = compress_app.upgrade() else {
+            return;
+        };
+        let raw_target: String = app.get_target_text().into();
+        let target = match parse_target(&raw_target) {
+            Ok(target) => target,
+            Err(err) => {
+                // Keep the Custom panel open so the user can correct the
+                // input; parse_target enforces the 10,000-byte floor.
+                eprintln!("bic-gui: invalid target: {err:#}");
+                return;
+            }
+        };
+        let raw_policy: String = app.get_policy_text().into();
+        let allow_lower = app.get_allow_lower();
+        {
+            let mut config = compress_config.borrow_mut();
+            config.last_custom_target = raw_target;
+            if let Some(policy) = parse_policy(&raw_policy) {
+                config.policy = policy;
+            }
+            if let Err(err) = config.save(&compress_dir) {
+                eprintln!("bic-gui: cannot save config: {err:#}");
+            }
+        }
+        let launch = Launch::Custom {
+            paths: compress_paths.borrow().clone(),
+            target: Some(target),
+            allow_lower,
+        };
+        *compress_auto_close.borrow_mut() = None;
+        start_job(
+            launch,
+            &compress_config.borrow(),
+            &compress_tx,
+            &compress_slot,
+            &compress_ui,
+        );
+    });
+
+    let folder_ui = ui_state.clone();
+    app.on_show_in_folder_requested(move || {
+        let ui = folder_ui.borrow();
+        if !ui.view.show_folder {
+            return;
+        }
+        if let Some(name) = ui.view.files.first().map(|file| file.name.clone()) {
+            open_in_folder(Path::new(&name));
         }
     });
 
     app.run().expect("bic-gui: event loop failed");
     pump_timer.stop();
+    *auto_close.borrow_mut() = None;
     // Catch anything emitted between the last tick and the window closing, so
     // a job that finished just before shutdown still gets its real exit code.
     drain_progress(&mut progress_rx.borrow_mut(), &mut ui_state.borrow_mut());
