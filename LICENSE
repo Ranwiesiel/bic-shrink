@@ -1,0 +1,11 @@
+Built-in Compress is licensed under either of
+
+  * MIT License (LICENSE-MIT)
+  * Apache License, Version 2.0 (LICENSE-APACHE)
+
+at your option.
+
+Binary distributions also include third-party components under their own
+licences, most notably Slint (GPL-3.0-only or Slint's commercial licences) and
+the embedded Noto Sans font (SIL Open Font License 1.1). See
+THIRD-PARTY-NOTICES.txt for the full dependency list and licensing notes.
