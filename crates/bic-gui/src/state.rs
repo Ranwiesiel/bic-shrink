@@ -28,6 +28,9 @@ pub struct ResultView {
 #[derive(Debug, Clone, Default)]
 pub struct ViewState {
     pub files: Vec<FileView>,
+    /// First produced output, used by §3.1 "Show in folder". The engine reports
+    /// it as a string; it stays `None` for skipped/unreachable files.
+    pub output_path: Option<PathBuf>,
     /// Reserved exclusively for §7.5 warning labels; never overwritten by
     /// the unreachable message (signed PDFs can be both).
     pub warning: Option<String>,
@@ -82,6 +85,7 @@ pub fn apply(state: &mut ViewState, event: Progress) {
             state.unreachable_text = None;
             state.try_harder = false;
             state.show_folder = false;
+            state.output_path = None;
         }
         Progress::Warning { warnings, .. } => {
             // Spec §7.5: a label, shown before any encoding, not a modal. One
@@ -97,6 +101,11 @@ pub fn apply(state: &mut ViewState, event: Progress) {
         }
         Progress::FileFinished { index, report } => {
             state.target_bytes = report.target_bytes;
+            // §3.1 reveals the produced file; the first output wins so a
+            // multi-file batch never selects a later file instead.
+            if state.output_path.is_none() {
+                state.output_path = report.output.as_ref().map(PathBuf::from);
+            }
             if let Some(file) = state.files.iter_mut().find(|file| file.index == index) {
                 file.status = Some(report.status.clone());
             }
@@ -315,20 +324,44 @@ mod tests {
         start(&mut state);
         apply(
             &mut state,
+            Progress::FileStarted {
+                index: 1,
+                total: 2,
+                path: "other.pdf".into(),
+            },
+        );
+        let mut first = file_report(Status::Ok);
+        first.output = Some("doc-compressed.pdf".into());
+        apply(
+            &mut state,
             Progress::FileFinished {
                 index: 0,
-                report: file_report(Status::Ok),
+                report: first,
+            },
+        );
+        let mut second = file_report(Status::Ok);
+        second.output = Some("other-compressed.pdf".into());
+        apply(
+            &mut state,
+            Progress::FileFinished {
+                index: 1,
+                report: second,
             },
         );
         apply(
             &mut state,
-            Progress::Finished(job_report(vec![file_report(Status::Ok)])),
+            Progress::Finished(job_report(vec![
+                file_report(Status::Ok),
+                file_report(Status::Ok),
+            ])),
         );
 
         let result = state.result.as_ref().expect("no result after Finished");
         assert!(result.reached_all);
         assert!(result.auto_close);
         assert!(state.show_folder);
+        // §3.1 reveals the produced output; a later file cannot replace it.
+        assert_eq!(state.output_path, Some(PathBuf::from("doc-compressed.pdf")));
     }
 
     #[test]

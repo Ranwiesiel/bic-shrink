@@ -115,6 +115,7 @@ fn start_job(
         view.stopping = false;
         view.result = None;
         view.show_folder = false;
+        view.output_path = None;
         view.custom_visible = false;
     }
     match job::start(launch, config, tx.clone()) {
@@ -323,26 +324,23 @@ fn main() {
 
     let harder_app = app.as_weak();
     let harder_ui = ui_state.clone();
-    let harder_paths = paths.clone();
-    let harder_config = config.clone();
-    let harder_tx = progress_tx.clone();
-    let harder_slot = job_slot.clone();
-    let harder_auto_close = auto_close.clone();
     app.on_try_harder_requested(move || {
         let view = harder_ui.borrow().view.clone();
-        let restart = state::try_harder_launch(&view, &harder_paths.borrow());
         if let Some(app) = harder_app.upgrade() {
-            app.set_target_text(target_label(view.target_bytes).into());
+            // A bare byte count is a parse_target size form and round-trips
+            // exactly, unlike the decimal label used for the initial prefill.
+            app.set_target_text(view.target_bytes.to_string().into());
             app.set_allow_lower(true);
+            app.set_custom_visible(true);
         }
-        *harder_auto_close.borrow_mut() = None;
-        start_job(
-            restart,
-            &harder_config.borrow(),
-            &harder_tx,
-            &harder_slot,
-            &harder_ui,
-        );
+        let mut ui = harder_ui.borrow_mut();
+        ui.view.allow_lower = true;
+        ui.view.custom_visible = true;
+        // The unreachable result row has done its job; replace it with the
+        // Custom panel instead of showing two Cancel buttons at once.
+        ui.view.try_harder = false;
+        // §7.4: open Custom and wait for Compress; this callback never starts
+        // a job. Compress applies the same Launch::Custom mapping.
     });
 
     let compress_app = app.as_weak();
@@ -379,11 +377,18 @@ fn main() {
                 eprintln!("bic-gui: cannot save config: {err:#}");
             }
         }
-        let launch = Launch::Custom {
-            paths: compress_paths.borrow().clone(),
-            target: Some(target),
-            allow_lower,
-        };
+        // The pinned Try harder mapping also builds the Custom launch from the
+        // target and the (prefilled) allow-lower toggle; Compress honours the
+        // user's current checkbox value.
+        let mut mapping_view = compress_ui.borrow().view.clone();
+        mapping_view.target_bytes = target;
+        let mut launch = state::try_harder_launch(&mapping_view, &compress_paths.borrow());
+        if let Launch::Custom {
+            allow_lower: flag, ..
+        } = &mut launch
+        {
+            *flag = allow_lower;
+        }
         *compress_auto_close.borrow_mut() = None;
         start_job(
             launch,
@@ -400,8 +405,13 @@ fn main() {
         if !ui.view.show_folder {
             return;
         }
-        if let Some(name) = ui.view.files.first().map(|file| file.name.clone()) {
-            open_in_folder(Path::new(&name));
+        let path = ui
+            .view
+            .output_path
+            .clone()
+            .or_else(|| ui.view.files.first().map(|file| PathBuf::from(&file.name)));
+        if let Some(path) = path {
+            open_in_folder(&path);
         }
     });
 
