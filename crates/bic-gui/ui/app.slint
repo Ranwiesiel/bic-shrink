@@ -3,7 +3,10 @@ import "../assets/NotoSans-Regular.ttf";
 
 export component AppWindow inherits Window {
     width: 420px;
-    height: 420px;
+    // Spec §9.1 / design §6 pin the unattended skeleton at ~420x180. Only the
+    // interactive Custom panel and the Try harder result row need the taller
+    // surface; the preset/request path stays compact from the first frame.
+    height: root.custom-visible || root.try-harder-visible ? 420px : 180px;
     title: "Built-in Compress";
     default-font-family: "Noto Sans";
 
@@ -151,5 +154,9 @@ export component AppWindow inherits Window {
                 clicked => { root.show-in-folder-requested(); }
             }
         }
+
+        // Absorb the extra height of the expanded surface so the controls
+        // above keep their natural size and stay fully visible.
+        Rectangle { vertical-stretch: 1; }
     }
 }

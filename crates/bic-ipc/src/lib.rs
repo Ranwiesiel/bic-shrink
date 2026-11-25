@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 pub use bic_core::report::{FileReport, JobReport, Params, PolicyChoice, Status, Warning, SCHEMA};
@@ -52,7 +52,7 @@ impl Request {
 
 /// `k`/`kb` and `m`/`mb` are binary multiples (1024 and 1_048_576); a bare
 /// number is a byte count. Spacing is insignificant and `,` == `.`.
-pub fn parse_target(s: &str) -> Result<u64> {
+pub fn parse_target(s: &str) -> anyhow::Result<u64> {
     let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     let lower = compact.to_ascii_lowercase();
     let (number, multiplier) = if let Some(rest) = lower.strip_suffix("kb") {

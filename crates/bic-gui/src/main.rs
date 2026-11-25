@@ -195,7 +195,6 @@ fn main() {
     let trace = Trace::new(SystemClock, std::env::var_os("BIC_TRACE").is_some());
     trace.checkpoint("main");
 
-    trace.checkpoint("args");
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     // Schema/JSON errors exit here, before any Slint component exists.
     let launch = match argv::parse(&args) {
@@ -205,6 +204,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Design §6: `args` is the checkpoint after argv/request parse and the
+    // schema check, not merely after reading the OS argument vector.
+    trace.checkpoint("args");
     let config_dir = config::config_dir();
     let config = Rc::new(RefCell::new(Config::load(&config_dir)));
     let paths = Rc::new(RefCell::new(launch_paths(&launch)));
@@ -237,6 +239,9 @@ fn main() {
     let progress_rx = Rc::new(RefCell::new(progress_rx));
     let (drop_tx, drop_rx) = mpsc::sync_channel::<Vec<PathBuf>>(16);
     let drop_rx = Rc::new(RefCell::new(drop_rx));
+    // Slint may not have created the native window at the 1 ms checkpoint;
+    // the 16 ms pump retries installation for a bounded number of ticks.
+    let drop_installer = Rc::new(RefCell::new(drop::Installer::new(drop_tx)));
     let ui_state = Rc::new(RefCell::new(UiState {
         view,
         final_report: None,
@@ -254,11 +259,20 @@ fn main() {
     // Dropped files start a job directly, so the pump needs the same inputs
     // as the first-frame worker start.
     let pump_drop_rx = drop_rx.clone();
+    let pump_drop_installer = drop_installer.clone();
     let pump_drop_config = config.clone();
     let pump_drop_tx = progress_tx.clone();
     let pump_drop_slot = job_slot.clone();
     let pump_timer = Timer::default();
     pump_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+        // Retry the native drop hook until it installs or the bounded attempts
+        // run out; `Installer` logs once on exhaustion and then goes idle.
+        {
+            let mut installer = pump_drop_installer.borrow_mut();
+            if let Some(app) = pump_app.upgrade() {
+                installer.tick(&app.window());
+            }
+        }
         // Drain outside the UI-state borrow: `start_job` resets the per-job
         // view and the terminal report before it spawns the worker.
         let mut dropped = Vec::new();
@@ -329,19 +343,12 @@ fn main() {
     let frame_tx = progress_tx.clone();
     let frame_launch = launch.clone();
     let frame_unattended = !matches!(frame_launch, Launch::Custom { .. });
-    let frame_drop_tx = drop_tx.clone();
     Timer::single_shot(Duration::from_millis(1), move || {
         first_frame_trace.checkpoint("frame_present");
         if let Some(app) = timer_app.upgrade() {
             sync_window(&app, &frame_ui.borrow().view);
-            // Slint creates the native handle on the first event-loop
-            // iteration after show(), so it is available at this checkpoint.
-            // Non-Windows builds report no drop support and install a no-op.
-            if drop::is_supported() {
-                if let Err(err) = drop::install(&app.window(), frame_drop_tx.clone()) {
-                    eprintln!("bic-gui: cannot install drop hook: {err:#}");
-                }
-            }
+            // Drop-hook installation is retried from the 16 ms pump: the
+            // native handle may not exist yet at this first-frame checkpoint.
         }
         // Engine work is spawned here and nowhere before this checkpoint.
         // Custom mode waits for Compress so the user can choose a target and

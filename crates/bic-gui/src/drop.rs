@@ -48,6 +48,51 @@ pub fn install(
     Ok(())
 }
 
+/// Slint can create the native window several event-loop iterations after
+/// `show()`, so a single first-frame install attempt can silently disable
+/// drag-and-drop. The UI pump ticks this bounded retry once per 16 ms frame.
+const INSTALL_ATTEMPTS: usize = 10;
+
+pub struct Installer {
+    left: usize,
+    sink: Option<mpsc::SyncSender<Vec<PathBuf>>>,
+}
+
+impl Installer {
+    pub fn new(sink: mpsc::SyncSender<Vec<PathBuf>>) -> Self {
+        Self {
+            left: INSTALL_ATTEMPTS,
+            sink: Some(sink),
+        }
+    }
+
+    /// Try once; returns `true` while another pump tick should retry. On the
+    /// last failure it logs exactly once and stops, so a process never loses
+    /// drop support quietly just because the handle arrived late.
+    pub fn tick(&mut self, window: &slint::Window) -> bool {
+        let Some(sink) = self.sink.take() else {
+            return false;
+        };
+        if !is_supported() {
+            return false;
+        }
+        self.left = self.left.saturating_sub(1);
+        match install(window, sink.clone()) {
+            Ok(()) => false,
+            Err(_) if self.left > 0 => {
+                self.sink = Some(sink);
+                true
+            }
+            Err(err) => {
+                eprintln!(
+                    "bic-gui: cannot install drop hook after {INSTALL_ATTEMPTS} attempts: {err:#}"
+                );
+                false
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 mod platform {
     use super::decode_wide_path;
