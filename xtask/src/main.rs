@@ -1,0 +1,410 @@
+//! std-only development task runner.
+//!
+//! `bench-cold-start` launches fresh `bic-gui` processes with `BIC_TRACE=1`,
+//! parses the `frame_present` checkpoint from each child's stderr and reports
+//! nearest-rank p50/p95. Development tooling only: the shipped product has no
+//! network code and does not depend on this crate.
+
+use std::env;
+use std::fs;
+use std::io::{self, BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Number of cold-start launches used by the benchmark.
+pub const LAUNCHES_DEFAULT: usize = 50;
+
+/// Reporting target only: there is no CI assertion on this number.
+pub const P50_TARGET_MS: f64 = 150.0;
+
+const RESULTS_PATH: &str = "docs/superpowers/2026-11-25-m1-cold-start-bench.md";
+
+/// Minimal fixed request: Custom mode with no paths, so the GUI presents its
+/// first frame without starting any engine work.
+const REQUEST_JSON: &str = r#"{"schema":1,"action":"custom","target_bytes":512000,"policy":"auto","paths":[],"origin":"direct"}"#;
+
+/// Nearest-rank percentile of an already sorted slice (`p` in `(0, 1]`).
+///
+/// Uses `idx = ceil(p * n) - 1`, clamped to `[0, n - 1]`; an empty slice
+/// yields `0`.
+pub fn percentile_nearest_rank(sorted: &[u64], p: f64) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = (p * sorted.len() as f64).ceil() as isize - 1;
+    let idx = rank.clamp(0, sorted.len() as isize - 1) as usize;
+    sorted[idx]
+}
+
+/// Extract the frame-present timestamp from a child's `BIC_TRACE` stderr.
+///
+/// Looks for `BIC_TRACE frame_present <n>us` and returns `<n>` in microseconds.
+pub fn parse_frame_micros(stderr: &str) -> Option<u64> {
+    const PREFIX: &str = "BIC_TRACE frame_present ";
+    for line in stderr.lines() {
+        if let Some(rest) = line.strip_prefix(PREFIX) {
+            if let Some(micros) = rest.strip_suffix("us") {
+                if let Ok(value) = micros.trim().parse::<u64>() {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Test seam: one injected stderr string stands in for one child's output.
+/// A missing checkpoint is a broken sample, so it panics rather than being
+/// silently dropped.
+pub fn bench_with<F: FnMut() -> String>(launches: usize, mut stderr: F) -> Vec<u64> {
+    (0..launches)
+        .map(|_| parse_frame_micros(&stderr()).expect("stderr has no BIC_TRACE frame_present line"))
+        .collect()
+}
+
+/// Spawn one fresh process and capture stderr through the first
+/// `frame_present` line. The GUI keeps its event loop alive after that
+/// checkpoint, so the child is stopped and reaped before returning.
+fn spawn_capture(binary: &Path, request: &Path) -> io::Result<String> {
+    let mut child = Command::new(binary)
+        .env("BIC_TRACE", "1")
+        .arg("--request")
+        .arg(request)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("cannot spawn {}: {err}", binary.display()),
+            )
+        })?;
+
+    let mut captured = String::new();
+    let stderr = child.stderr.take().expect("stderr was piped");
+    for line in BufReader::new(stderr).lines() {
+        let line = line?;
+        let present = parse_frame_micros(&line).is_some();
+        captured.push_str(&line);
+        captured.push('\n');
+        if present {
+            break;
+        }
+    }
+    // `frame_present` fires 1 ms after `frame_submit`; the window then stays
+    // open. Stop the child so 50 launches do not leave 50 windows behind.
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(captured)
+}
+
+/// Real-process counterpart of `bench_with`: one fresh launch per sample.
+/// A launch without the checkpoint is an error, never a dropped sample.
+pub fn bench(launches: usize, binary: &Path, request: &Path) -> io::Result<Vec<u64>> {
+    let mut samples = Vec::with_capacity(launches);
+    for launch in 1..=launches {
+        let stderr = spawn_capture(binary, request)?;
+        let micros = parse_frame_micros(&stderr).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("launch {launch}: no BIC_TRACE frame_present line in child stderr"),
+            )
+        })?;
+        samples.push(micros);
+    }
+    Ok(samples)
+}
+
+fn print_help() {
+    println!("xtask - std-only development tasks");
+    println!();
+    println!("USAGE:");
+    println!("    cargo xtask <COMMAND> [OPTIONS]");
+    println!();
+    println!("COMMANDS:");
+    println!("    bench-cold-start    Measure cold start across {LAUNCHES_DEFAULT} fresh launches");
+    println!("      --launches N      Number of launches (default {LAUNCHES_DEFAULT})");
+    println!("      --binary PATH     GUI executable to launch");
+    println!("    --help              Print this help");
+}
+
+struct BenchArgs {
+    launches: usize,
+    binary: PathBuf,
+}
+
+/// Strict parsing: anything other than the two known options is an error.
+fn parse_bench_args(args: &[String]) -> Result<BenchArgs, String> {
+    let mut launches = LAUNCHES_DEFAULT;
+    let mut binary = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--launches" => {
+                i += 1;
+                let value = args.get(i).ok_or("--launches expects a positive integer")?;
+                launches = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("invalid --launches value: {value}"))?;
+                if launches == 0 {
+                    return Err("--launches must be at least 1".to_string());
+                }
+            }
+            "--binary" => {
+                i += 1;
+                let value = args.get(i).ok_or("--binary expects a path")?;
+                binary = Some(PathBuf::from(value));
+            }
+            other => {
+                return Err(format!(
+                    "unexpected argument or flag `{other}`; expected --launches N or --binary PATH"
+                ));
+            }
+        }
+        i += 1;
+    }
+    Ok(BenchArgs {
+        launches,
+        binary: binary.unwrap_or_else(|| {
+            PathBuf::from(format!("target/release/bic-gui{}", env::consts::EXE_SUFFIX))
+        }),
+    })
+}
+
+fn run_bench(args: &[String]) -> Result<(), String> {
+    let args = parse_bench_args(args)?;
+    if !args.binary.is_file() {
+        return Err(format!("binary not found: {}", args.binary.display()));
+    }
+
+    let fixture = env::temp_dir().join(format!("bic-bench-request-{}.json", std::process::id()));
+    fs::write(&fixture, REQUEST_JSON)
+        .map_err(|err| format!("cannot write request fixture: {err}"))?;
+
+    let raw = bench(args.launches, &args.binary, &fixture)
+        .map_err(|err| format!("bench failed: {err}"))?;
+    let _ = fs::remove_file(&fixture);
+
+    let mut sorted = raw.clone();
+    sorted.sort_unstable();
+    let p50 = percentile_nearest_rank(&sorted, 0.50);
+    let p95 = percentile_nearest_rank(&sorted, 0.95);
+
+    println!(
+        "bench-cold-start: {} fresh launches of {}",
+        raw.len(),
+        args.binary.display()
+    );
+    println!("p50: {} ms ({} us)", millis(p50), p50);
+    println!("p95: {} ms ({} us)", millis(p95), p95);
+    let delta = p50 as f64 / 1000.0 - P50_TARGET_MS;
+    println!(
+        "target p50: {:.0} ms; delta (p50 - target): {:+.3} ms",
+        P50_TARGET_MS, delta
+    );
+    println!("measurement-only: no CI gate; command succeeds regardless of the delta");
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask has a workspace parent");
+    let out = root.join(RESULTS_PATH);
+    let report = render_report(&raw, p50, p95, &args.binary);
+    fs::create_dir_all(out.parent().expect("results path has a parent directory"))
+        .map_err(|err| format!("cannot create results directory: {err}"))?;
+    fs::write(&out, report).map_err(|err| format!("cannot write results file: {err}"))?;
+    println!("wrote {}", out.display());
+    Ok(())
+}
+
+fn millis(micros: u64) -> String {
+    format!("{:.3}", micros as f64 / 1000.0)
+}
+
+fn render_report(raw: &[u64], p50: u64, p95: u64, binary: &Path) -> String {
+    let delta = p50 as f64 / 1000.0 - P50_TARGET_MS;
+    let mut out = String::new();
+    out.push_str("# M1 GUI cold-start benchmark\n\n");
+    out.push_str(&format!("Generated: {} (UTC)\n\n", utc_stamp()));
+    out.push_str(&format!(
+        "Command: `cargo xtask bench-cold-start --launches {} --binary {}`\n\n",
+        raw.len(),
+        binary.display()
+    ));
+
+    out.push_str("## Environment\n\n");
+    out.push_str("| Field | Value |\n| --- | --- |\n");
+    for (field, value) in environment_rows() {
+        out.push_str(&format!("| {field} | {} |\n", escape_md(&value)));
+    }
+    out.push_str("\n`rustc -Vv`:\n\n```\n");
+    out.push_str(&command_output("rustc", &["-Vv"]));
+    out.push_str("\n```\n\n");
+
+    out.push_str("## Method\n\n");
+    out.push_str("- Each sample is a fresh `bic-gui` process launched with `BIC_TRACE=1` and a fixed minimal `--request` JSON (`\"action\":\"custom\"`, no paths), so no engine job competes with first-frame timing.\n");
+    out.push_str("- The launcher parses `BIC_TRACE frame_present <n>us` from the child's stderr and stops the child at that checkpoint; a missing line is an error, never a dropped sample.\n");
+    out.push_str("- p50/p95 are nearest-rank percentiles (`ceil(p*n) - 1`) over sorted samples; reported values are milliseconds.\n");
+    out.push_str("- **“Cold” means a fresh process launch.** Page-cache state is recorded as-was and **not flushed**: invalidating caches requires elevated privileges on Windows. The timer starts at the top of `main()`, so loader work before `main()` is outside the measurement.\n");
+    out.push_str("- **Frame-present caveat (Task 4 ruling):** `frame_present` is emitted by a 1 ms single-shot timer started at `frame_submit`; Slint 1.19.1 has no post-present hook. Values can therefore be up to one frame earlier than true compositor present; read p50 with that offset in mind.\n");
+    out.push_str("- No CI gate: the 150 ms p50 target is printed with its delta but does not fail the command.\n\n");
+
+    out.push_str("## Results\n\n");
+    out.push_str("| Metric | Value |\n| --- | --- |\n");
+    out.push_str(&format!("| Launches | {} |\n", raw.len()));
+    out.push_str(&format!("| p50 | {} ms ({} us) |\n", millis(p50), p50));
+    out.push_str(&format!("| p95 | {} ms ({} us) |\n", millis(p95), p95));
+    out.push_str(&format!("| Target p50 | {:.0} ms |\n", P50_TARGET_MS));
+    out.push_str(&format!("| Delta (p50 - target) | {:+.3} ms |\n", delta));
+    out.push_str("| Gate | measurement-only; no pass/fail assertion |\n\n");
+
+    out.push_str("| Launch | `frame_present` (us) | ms |\n| ---: | ---: | ---: |\n");
+    for (index, sample) in raw.iter().enumerate() {
+        out.push_str(&format!(
+            "| {} | {} | {} |\n",
+            index + 1,
+            sample,
+            millis(*sample)
+        ));
+    }
+    out
+}
+
+fn environment_rows() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "CPU",
+            env_or(
+                "PROCESSOR_IDENTIFIER",
+                env_or("PROCESSOR_ARCHITECTURE", "unknown"),
+            ),
+        ),
+        (
+            "Logical processors",
+            env_or("NUMBER_OF_PROCESSORS", "unknown"),
+        ),
+        (
+            "OS / arch",
+            format!("{} / {}", env::consts::OS, env::consts::ARCH),
+        ),
+        ("OS version", os_version()),
+        ("rustc", command_output("rustc", &["--version"])),
+        ("cargo", command_output("cargo", &["--version"])),
+    ]
+}
+
+fn env_or(name: &str, fallback: impl Into<String>) -> String {
+    env::var(name).unwrap_or_else(|_| fallback.into())
+}
+
+fn os_version() -> String {
+    #[cfg(windows)]
+    {
+        command_output("cmd", &["/c", "ver"])
+    }
+    #[cfg(not(windows))]
+    {
+        command_output("uname", &["-a"])
+    }
+}
+
+fn command_output(program: &str, args: &[&str]) -> String {
+    Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let text = text.trim();
+            if text.is_empty() {
+                String::from_utf8_lossy(&out.stderr).trim().to_string()
+            } else {
+                text.to_string()
+            }
+        })
+        .unwrap_or_else(|| "unavailable".to_string())
+}
+
+fn escape_md(value: &str) -> String {
+    value
+        .replace('|', "\\|")
+        .replace('\r', "")
+        .replace('\n', "<br>")
+}
+
+/// UTC date/time from the system clock, without a date/time dependency.
+fn utc_stamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let seconds_of_day = secs.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days, valid for the Unix epoch onwards.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    let year = year + if month <= 2 { 1 } else { 0 };
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        seconds_of_day / 3_600,
+        (seconds_of_day % 3_600) / 60,
+        seconds_of_day % 60
+    )
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    match args.first().map(String::as_str) {
+        Some("bench-cold-start") => {
+            if let Err(err) = run_bench(&args[1..]) {
+                eprintln!("bench-cold-start: {err}");
+                std::process::exit(2);
+            }
+        }
+        Some("--help") | Some("-h") | None => print_help(),
+        Some(other) => {
+            eprintln!("unknown command: `{other}`");
+            print_help();
+            std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_rank_percentiles() {
+        let s = [10, 20, 30, 40, 50];
+        assert_eq!(percentile_nearest_rank(&s, 0.50), 30);
+        assert_eq!(percentile_nearest_rank(&s, 0.95), 50);
+        assert_eq!(percentile_nearest_rank(&[], 0.5), 0);
+    }
+
+    #[test]
+    fn parses_frame_present_line() {
+        let s = "BIC_TRACE main 0us\nBIC_TRACE frame_present 12345us\n";
+        assert_eq!(parse_frame_micros(s), Some(12345));
+        assert_eq!(parse_frame_micros("nothing"), None);
+    }
+
+    #[test]
+    fn bench_reports_one_sample_per_launch() {
+        let samples = bench_with(3, || "BIC_TRACE frame_present 12345us\n".to_string());
+        assert_eq!(samples, vec![12345, 12345, 12345]);
+    }
+}

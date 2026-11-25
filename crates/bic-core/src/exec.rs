@@ -35,6 +35,20 @@ impl CancelToken {
     }
 }
 
+/// Private sentinel: `search.rs` keeps its API, but an encode probe can fail
+/// with this error and the engine can downcast it back to a cancellation
+/// instead of treating it as a generic encoder failure.
+#[derive(Debug)]
+pub(crate) struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageName {
     Analysing,
@@ -196,16 +210,58 @@ impl EncoderProbe for PngProbe {
     }
 }
 
+/// Checks the token before every encode probe so one large file can be
+/// cancelled mid-search, not just between files. Bytes still come from the
+/// wrapped probe via `EncoderProbe`.
+struct CancellingProbe<'a, P> {
+    inner: P,
+    cancel: &'a CancelToken,
+}
+
+impl<'a, P> CancellingProbe<'a, P> {
+    fn new(inner: P, cancel: &'a CancelToken) -> Self {
+        Self { inner, cancel }
+    }
+}
+
+impl<P: SizeProbe> SizeProbe for CancellingProbe<'_, P> {
+    fn size(&mut self, q: u8, scale: f32) -> anyhow::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        self.inner.size(q, scale)
+    }
+}
+
+impl<P: EncoderProbe> EncoderProbe for CancellingProbe<'_, P> {
+    fn take_encoded(&mut self) -> Option<Vec<u8>> {
+        self.inner.take_encoded()
+    }
+}
+
+#[derive(Debug)]
 enum JobError {
-    Infeasible { min_achievable: usize },
+    Infeasible {
+        min_achievable: usize,
+    },
     // The frozen `FileReport` contract has no free-text reason field; any
     // encoder/I/O error maps to the explicit `Status::Failed` outcome.
     Other,
+    /// Cooperative cancellation observed inside a file: no output is written
+    /// and the frozen report vocabulary expresses this as `Status::Skipped`.
+    Cancelled,
 }
 
 impl From<anyhow::Error> for JobError {
-    fn from(_err: anyhow::Error) -> Self {
-        Self::Other
+    fn from(err: anyhow::Error) -> Self {
+        // anyhow's `downcast_ref` walks context wrappers, so a `Cancelled`
+        // raised by a wrapped probe or by PDF tier 1 survives both
+        // `anyhow::Context` and `SearchError::Probe`.
+        if err.downcast_ref::<Cancelled>().is_some() {
+            Self::Cancelled
+        } else {
+            Self::Other
+        }
     }
 }
 
@@ -229,7 +285,7 @@ fn compress<P: EncoderProbe>(
         Err(SearchError::Infeasible { min_achievable }) => {
             return Err(JobError::Infeasible { min_achievable });
         }
-        Err(SearchError::Probe(_)) => return Err(JobError::Other),
+        Err(SearchError::Probe(e)) => return Err(e.into()),
     };
     // Announce encoding before the final work happens: WebP's method-6 encode
     // is performed inside `take_encoded`, so emitting this afterwards would
@@ -311,6 +367,7 @@ fn apply_error(report: &mut FileReport, error: JobError) {
             report.min_achievable_bytes = Some(min_achievable as u64);
         }
         JobError::Other => report.status = Status::Failed,
+        JobError::Cancelled => report.status = Status::Skipped,
     }
 }
 
@@ -393,7 +450,10 @@ fn process_file(
 
         let (encoded, params) = match probe.kind {
             Kind::Jpeg | Kind::WebP => {
-                let mut encoder = ImageProbe::new(&bytes)?.with_subsampling(policy.subsampling);
+                let mut encoder = CancellingProbe::new(
+                    ImageProbe::new(&bytes)?.with_subsampling(policy.subsampling),
+                    cancel,
+                );
                 let (encoded, q, scale) = compress(&mut encoder, opts.target, &cfg, index, on)?;
                 (
                     encoded,
@@ -418,7 +478,8 @@ fn process_file(
                     s_lo: scale_floor,
                     ..cfg
                 };
-                let mut encoder = PngProbe::new(pixels, class, scale_floor);
+                let mut encoder =
+                    CancellingProbe::new(PngProbe::new(pixels, class, scale_floor), cancel);
                 let (encoded, q, scale) = compress(&mut encoder, opts.target, &png_cfg, index, on)?;
                 (
                     encoded,
@@ -442,7 +503,7 @@ fn process_file(
                     Err(SearchError::Infeasible { min_achievable }) => {
                         return Err(JobError::Infeasible { min_achievable });
                     }
-                    Err(SearchError::Probe(_)) => return Err(JobError::Other),
+                    Err(SearchError::Probe(e)) => return Err(e.into()),
                 };
                 on(Progress::Stage {
                     index,
@@ -455,6 +516,11 @@ fn process_file(
             }
         };
 
+        // Last chance before any bytes hit disk: a Cancel pressed while the
+        // final encode stage was being reported must still write no output.
+        if cancel.is_cancelled() {
+            return Err(JobError::Cancelled);
+        }
         write_atomic(&out, &encoded)?;
         on(Progress::Stage {
             index,
@@ -761,6 +827,118 @@ mod tests {
         );
         assert_eq!(n, 1);
         assert_eq!(rep.files[1].status, Status::Skipped);
+    }
+
+    struct CancelOnFirstProbe {
+        cancel: CancelToken,
+        calls: usize,
+    }
+    impl SizeProbe for CancelOnFirstProbe {
+        fn size(&mut self, _q: u8, _scale: f32) -> anyhow::Result<usize> {
+            self.calls += 1;
+            if self.calls == 1 {
+                self.cancel.cancel();
+            }
+            Ok(1000)
+        }
+    }
+    // `compress` needs the accepted point's bytes; this probe cancels during
+    // `converge`, so the bytes are never requested.
+    impl EncoderProbe for CancelOnFirstProbe {
+        fn take_encoded(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_before_the_next_encode() {
+        let cancel = CancelToken::new();
+        let mut probe = CancellingProbe::new(
+            CancelOnFirstProbe {
+                cancel: cancel.clone(),
+                calls: 0,
+            },
+            &cancel,
+        );
+        let cfg = SearchCfg {
+            q_lo: 60,
+            q_max: 88,
+            s_lo: 0.30,
+            headroom_frac: 0.02,
+            headroom_min: 2048,
+        };
+        let result = compress(&mut probe, 1_000_000, &cfg, 0, &mut |_| {});
+        assert!(matches!(result, Err(JobError::Cancelled)), "{result:?}");
+    }
+
+    #[test]
+    fn cancelled_file_writes_no_output_and_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("photo.jpg");
+        std::fs::copy(fixture("photo.jpg"), &src).unwrap();
+        let tok = CancelToken::new();
+        let worker_tok = tok.clone();
+        let mut events = Vec::new();
+        let rep = run(
+            &[src],
+            &JobOptions {
+                target: 40_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &tok,
+            &mut |e| {
+                if matches!(
+                    e,
+                    Progress::Stage {
+                        stage: StageName::Searching,
+                        ..
+                    }
+                ) {
+                    worker_tok.cancel();
+                }
+                events.push(e);
+            },
+        );
+        assert_eq!(rep.files[0].status, Status::Skipped);
+        assert!(rep.files[0].output.is_none());
+        assert!(!dir.path().join("photo-compressed.jpg").exists());
+        assert!(matches!(events.last(), Some(Progress::Finished(_))));
+
+        // A PDF cancelled at a tier boundary takes the same Skipped path:
+        // compress_pdf carries the Cancelled sentinel, not a plain error.
+        let pdf = dir.path().join("scanned.pdf");
+        std::fs::copy(fixture("scanned.pdf"), &pdf).unwrap();
+        let pdf_tok = CancelToken::new();
+        let worker = pdf_tok.clone();
+        let mut pdf_events = Vec::new();
+        let rep = run(
+            &[pdf],
+            &JobOptions {
+                target: 500_000,
+                policy: PolicyChoice::Auto,
+                allow_lower: false,
+                out_dir: None,
+            },
+            &pdf_tok,
+            &mut |e| {
+                if matches!(
+                    e,
+                    Progress::Stage {
+                        stage: StageName::Searching,
+                        ..
+                    }
+                ) {
+                    worker.cancel();
+                }
+                pdf_events.push(e);
+            },
+        );
+        assert_eq!(rep.files[0].status, Status::Skipped, "{:?}", rep.files[0]);
+        assert!(rep.files[0].output.is_none());
+        assert!(!dir.path().join("scanned-compressed.pdf").exists());
+        assert!(matches!(pdf_events.last(), Some(Progress::Finished(_))));
     }
 
     #[test]

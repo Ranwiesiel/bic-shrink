@@ -9,6 +9,7 @@ use anyhow::Context as _;
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
+use crate::exec::{CancelToken, Cancelled};
 use crate::image::{decode, encode_jpeg, flatten_on_white, resize_rgb, Decoded};
 use crate::pdf::analyse::{flate_inline_data, inline_channels, PdfAnalysis};
 use crate::policy::{Rgb8Image, Subsampling};
@@ -42,6 +43,7 @@ pub fn tier1(
     doc: &mut Document,
     analysis: &PdfAnalysis,
     cfg: &Tier1Cfg,
+    cancel: &CancelToken,
 ) -> anyhow::Result<Tier1Stats> {
     let mut stats = Tier1Stats {
         images_rewritten: 0,
@@ -51,6 +53,11 @@ pub fn tier1(
     let masks = mask_ids(doc);
 
     for image in &analysis.images {
+        // A large scanned PDF spends most of its time here; check between
+        // rewrites so a Cancel reaches the engine before the next image.
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
         if image.filter != "DCTDecode" && image.filter != "FlateDecode" {
             continue;
         }
@@ -195,7 +202,7 @@ pub fn tier1(
         }
     }
 
-    rewrite_inline_images(doc, analysis, cfg, &mut stats)?;
+    rewrite_inline_images(doc, analysis, cfg, &mut stats, cancel)?;
 
     Ok(stats)
 }
@@ -211,6 +218,7 @@ fn rewrite_inline_images(
     analysis: &PdfAnalysis,
     cfg: &Tier1Cfg,
     stats: &mut Tier1Stats,
+    cancel: &CancelToken,
 ) -> anyhow::Result<()> {
     if let Some(reason) = &analysis.inline_error {
         anyhow::bail!("{reason}");
@@ -278,6 +286,11 @@ fn rewrite_inline_images(
         });
         let mut patched = original.clone();
         for group in groups {
+            // Inline batches can be long; check before each rewrite so Cancel
+            // is observed here too, not just for image XObjects.
+            if cancel.is_cancelled() {
+                return Err(Cancelled.into());
+            }
             let image = group.image;
             let inline = image.inline.as_ref().context("inline image has no span")?;
             let data_filter = inline.data_filter.as_str();
@@ -1170,6 +1183,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(stats.images_rewritten as usize, a.images.len());
@@ -1193,6 +1207,7 @@ mod tests {
                 target_dpi: 72.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let img = doc.get_object(orig.obj_id).unwrap().as_stream().unwrap();
@@ -1213,6 +1228,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(stats.images_rewritten as usize, a.images.len());
@@ -1232,6 +1248,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert!(stats.images_rewritten >= 1);
@@ -1251,6 +1268,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let smask_after = first_smask_len(&doc, &a);
@@ -1271,6 +1289,7 @@ mod tests {
                 target_dpi: 100_000.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let after = decode_xobject(&doc, a.images[0].obj_id);
@@ -1299,6 +1318,7 @@ mod tests {
                 target_dpi: 40.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(stats.images_rewritten, 3);
@@ -1343,6 +1363,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let after = decode_xobject(&doc, a.images[0].obj_id);
@@ -1366,6 +1387,7 @@ mod tests {
                 target_dpi: 100_000.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let after = decode_xobject(&doc, a.images[1].obj_id);
@@ -1391,6 +1413,7 @@ mod tests {
                 target_dpi: 100_000.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let img = doc
@@ -1437,6 +1460,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let img = doc.get_object(id).unwrap().as_stream().unwrap();
@@ -1482,6 +1506,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(mask_ref(&doc, id, b"Mask"), mask_id);
@@ -1514,6 +1539,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap_err();
         assert!(
@@ -1539,6 +1565,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let img = doc
@@ -1574,6 +1601,7 @@ mod tests {
                 target_dpi: 40.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_smask_matches_base(&doc, base_id);
@@ -1614,6 +1642,7 @@ mod tests {
                     target_dpi: 150.0,
                     quality: 75,
                 },
+                &CancelToken::new(),
             )
             .unwrap_err();
             let msg = format!("{err:#}");
@@ -1640,6 +1669,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert!(stats.images_rewritten >= 1);
@@ -1727,6 +1757,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap_err();
         assert!(
@@ -1776,6 +1807,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let mut bytes = Vec::new();
@@ -1893,6 +1925,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
 
@@ -1960,6 +1993,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let page = doc.get_object((3, 0)).unwrap().as_dict().unwrap();
@@ -2004,6 +2038,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let form = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
@@ -2048,6 +2083,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(stats.images_rewritten, 1);
@@ -2102,6 +2138,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap_err();
         let msg = format!("{err:#}");
@@ -2109,5 +2146,24 @@ mod tests {
             msg.contains("limit") || msg.contains("overflow"),
             "expected a bounded-allocation error, got {err:#}"
         );
+    }
+
+    #[test]
+    fn tier1_stops_between_images_when_cancelled() {
+        let mut doc = lopdf::Document::load(fixture("scanned.pdf")).unwrap();
+        let a = analyse(&doc);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let err = tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(err.downcast_ref::<crate::exec::Cancelled>().is_some());
     }
 }

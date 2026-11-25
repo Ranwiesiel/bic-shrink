@@ -1,0 +1,162 @@
+import { Button, CheckBox } from "std-widgets.slint";
+import "../assets/NotoSans-Regular.ttf";
+
+export component AppWindow inherits Window {
+    width: 420px;
+    // Spec §9.1 / design §6 pin the unattended skeleton at ~420x180. Only the
+    // interactive Custom panel and the Try harder result row need the taller
+    // surface; the preset/request path stays compact from the first frame.
+    height: root.custom-visible || root.try-harder-visible ? 420px : 180px;
+    title: "Built-in Compress";
+    default-font-family: "Noto Sans";
+
+    in-out property <string> file-name: "";
+    in-out property <string> stage-text: "Starting…";
+    in-out property <string> warning-text: "";
+    in-out property <bool> try-harder-visible: false;
+    in-out property <bool> custom-visible: false;
+    in-out property <bool> stopping: false;
+    in-out property <string> target-text: "1 MB";
+    in-out property <string> policy-text: "auto";
+    in-out property <bool> allow-lower: false;
+    in-out property <string> result-text: "";
+    in-out property <bool> show-folder-visible: false;
+
+    callback cancel-requested();
+    callback try-harder-requested();
+    callback compress-requested();
+    callback show-in-folder-requested();
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+
+        Text {
+            text: "Built-in Compress";
+            font-family: "Noto Sans";
+            font-size: 16px;
+        }
+        Text {
+            text: root.file-name;
+            font-family: "Noto Sans";
+            font-size: 12px;
+        }
+        Text {
+            text: root.stopping ? "Stopping…" : root.stage-text;
+            font-family: "Noto Sans";
+            font-size: 12px;
+        }
+        Rectangle {
+            height: 10px;
+            background: #e6e6e6;
+            Rectangle {
+                width: 38%;
+                height: 100%;
+                background: #4a90d9;
+            }
+        }
+        Text {
+            text: root.warning-text;
+            font-family: "Noto Sans";
+            font-size: 11px;
+            color: #a00000;
+            visible: root.warning-text != "";
+        }
+        Text {
+            text: root.result-text;
+            font-family: "Noto Sans";
+            font-size: 11px;
+            visible: root.result-text != "";
+        }
+
+        // Custom mode: all three inputs are user-owned between Compress clicks.
+        if root.custom-visible : VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                Text {
+                    text: "Target:";
+                    font-family: "Noto Sans";
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                TextInput {
+                    text <=> root.target-text;
+                    horizontal-stretch: 1;
+                }
+            }
+            HorizontalLayout {
+                Text {
+                    text: "Policy:";
+                    font-family: "Noto Sans";
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: "auto";
+                    enabled: root.policy-text != "auto";
+                    clicked => { root.policy-text = "auto"; }
+                }
+                Button {
+                    text: "document";
+                    enabled: root.policy-text != "document";
+                    clicked => { root.policy-text = "document"; }
+                }
+                Button {
+                    text: "photo";
+                    enabled: root.policy-text != "photo";
+                    clicked => { root.policy-text = "photo"; }
+                }
+            }
+            CheckBox {
+                text: "Allow lower quality";
+                checked <=> root.allow-lower;
+                enabled: !root.stopping;
+            }
+            HorizontalLayout {
+                Button {
+                    text: "Compress";
+                    enabled: !root.stopping;
+                    clicked => { root.compress-requested(); }
+                }
+                Button {
+                    text: "Cancel";
+                    enabled: !root.stopping;
+                    clicked => { root.cancel-requested(); }
+                }
+            }
+        }
+
+        // A job is running: no Custom panel, no Try harder row and no result
+        // folder button yet. Keep cooperative Cancel reachable mid-job.
+        if !root.custom-visible && !root.try-harder-visible && !root.show-folder-visible : HorizontalLayout {
+            Button {
+                text: "Cancel";
+                enabled: !root.stopping;
+                clicked => { root.cancel-requested(); }
+            }
+        }
+
+        // §7.4 unreachable result: the closest-achievable text is in result-text.
+        if root.try-harder-visible : HorizontalLayout {
+            Button {
+                text: "Try harder…";
+                clicked => { root.try-harder-requested(); }
+            }
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel-requested(); }
+            }
+        }
+
+        if root.show-folder-visible && !root.try-harder-visible : HorizontalLayout {
+            Button {
+                text: "Show in folder";
+                clicked => { root.show-in-folder-requested(); }
+            }
+        }
+
+        // Absorb the extra height of the expanded surface so the controls
+        // above keep their natural size and stay fully visible.
+        Rectangle { vertical-stretch: 1; }
+    }
+}
