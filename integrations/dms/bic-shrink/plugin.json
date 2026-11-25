@@ -5,9 +5,14 @@
     "version": "0.1.0",
     "author": "Bic-Shrink contributors",
     "icon": "compress",
-    "type": "launcher",
+    "type": "composite",
+    "capabilities": ["daemon", "dankbar-widget", "launcher"],
     "trigger": "!shrink",
-    "component": "./Launcher.qml",
+    "components": {
+        "launcher": "./Launcher.qml",
+        "widget": "./BarWidget.qml",
+        "daemon": "./Daemon.qml"
+    },
     "settings": "./Settings.qml",
     "startupCheck": "./StartupCheck.qml",
     "dependencies": ["bic"],

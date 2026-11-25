@@ -5,7 +5,7 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 config_root=${XDG_CONFIG_HOME:-$HOME/.config}
 target=$config_root/dms/plugins/bicShrink
 
-files="plugin.json Launcher.qml Settings.qml StartupCheck.qml parser.js"
+files="plugin.json Launcher.qml Settings.qml StartupCheck.qml parser.js engine.js BarWidget.qml Daemon.qml"
 
 for file in $files; do
     if [ ! -f "$script_dir/$file" ]; then
