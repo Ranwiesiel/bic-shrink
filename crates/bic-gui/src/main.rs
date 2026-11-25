@@ -28,6 +28,8 @@ use crate::config::Config;
 struct UiState {
     view: ViewState,
     final_report: Option<JobReport>,
+    /// A worker is running and has not emitted `Progress::Finished` yet.
+    job_active: bool,
 }
 
 /// Copy a `ViewState` into the Slint properties. The event fold stays pure;
@@ -74,7 +76,9 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
 /// Write the Custom inputs once when the panel opens (or reopens via Try
 /// harder…), never on every pump tick.
 fn bind_custom_inputs(app: &AppWindow, state: &ViewState, config: &Config) {
-    app.set_target_text(target_label(state.target_bytes).into());
+    // A bare byte count round-trips exactly through parse_target; the
+    // one-decimal KB/MB label would silently change the target on Compress.
+    app.set_target_text(state.target_bytes.to_string().into());
     app.set_policy_text(policy_label(&config.policy).into());
     app.set_allow_lower(state.allow_lower);
 }
@@ -89,6 +93,7 @@ fn drain_progress(rx: &mut mpsc::Receiver<Progress>, ui: &mut UiState) {
     while let Ok(event) = rx.try_recv() {
         if let Progress::Finished(report) = &event {
             ui.final_report = Some(report.clone());
+            ui.job_active = false;
         }
         state::apply(&mut ui.view, event);
     }
@@ -106,6 +111,7 @@ fn start_job(
     {
         let mut ui = ui.borrow_mut();
         ui.final_report = None;
+        ui.job_active = false;
         let view = &mut ui.view;
         view.files.clear();
         view.warning = None;
@@ -119,7 +125,10 @@ fn start_job(
         view.custom_visible = false;
     }
     match job::start(launch, config, tx.clone()) {
-        Ok(handle) => *job_slot.borrow_mut() = Some(handle),
+        Ok(handle) => {
+            *job_slot.borrow_mut() = Some(handle);
+            ui.borrow_mut().job_active = true;
+        }
         Err(err) => eprintln!("bic-gui: cannot start job: {err:#}"),
     }
 }
@@ -130,14 +139,6 @@ fn stage_label(stage: StageName) -> &'static str {
         StageName::Searching => "Searching",
         StageName::Encoding => "Encoding",
         StageName::Verifying => "Verifying",
-    }
-}
-
-fn target_label(bytes: u64) -> String {
-    if bytes >= 1_000_000 {
-        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
-    } else {
-        format!("{} KB", (bytes as f64 / 1_000.0).round() as u64)
     }
 }
 
@@ -233,6 +234,7 @@ fn main() {
     let ui_state = Rc::new(RefCell::new(UiState {
         view,
         final_report: None,
+        job_active: false,
     }));
     // Held so a single-shot timer is not dropped before it fires; replaced
     // (cancelling the old one) whenever a new job starts.
@@ -310,14 +312,25 @@ fn main() {
 
     let cancel_ui = ui_state.clone();
     let cancel_slot = job_slot.clone();
+    let cancel_app = app.as_weak();
     app.on_cancel_requested(move || {
+        let active = cancel_ui.borrow().job_active;
+        let latched = {
+            let mut ui = cancel_ui.borrow_mut();
+            state::request_cancel(&mut ui.view, active)
+        };
+        if !latched {
+            // No worker to cancel (Custom before Compress, or a finished
+            // result): dismiss the window rather than latching "Stopping…"
+            // with no Finished to clear it.
+            if let Some(app) = cancel_app.upgrade() {
+                let _ = app.hide();
+            }
+            return;
+        }
         if let Some(handle) = cancel_slot.borrow().as_ref() {
             handle.cancel.cancel();
         }
-        let mut ui = cancel_ui.borrow_mut();
-        ui.view.stopping = true;
-        ui.view.try_harder = false;
-        ui.view.custom_visible = false;
         // `result` and `final_report` stay untouched: only Progress::Finished
         // may claim completion and decide the exit code.
     });

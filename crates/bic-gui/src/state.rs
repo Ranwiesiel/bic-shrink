@@ -65,6 +65,19 @@ pub fn try_harder_launch(state: &ViewState, paths: &[PathBuf]) -> Launch {
     }
 }
 
+/// Handle a Cancel press. Only a live worker can be cancelled: latch
+/// "Stopping…" then, and leave the view untouched otherwise so the caller can
+/// dismiss the window instead of stranding a permanently-stuck UI.
+pub fn request_cancel(state: &mut ViewState, job_active: bool) -> bool {
+    if !job_active {
+        return false;
+    }
+    state.stopping = true;
+    state.try_harder = false;
+    state.custom_visible = false;
+    true
+}
+
 /// Fold one engine event into the renderable state. Pure: no I/O, no channel,
 /// no Slint handles. Ordering matters — the caller must feed events in the
 /// order `bic_core::exec` emits them.
@@ -387,6 +400,26 @@ mod tests {
             }
             other => panic!("expected a Custom launch, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cancel_without_a_job_does_not_latch_stopping() {
+        let mut state = ViewState::default();
+        state.custom_visible = true;
+        // Custom panel Cancel before Compress: no worker, so no "Stopping…".
+        assert!(!request_cancel(&mut state, false));
+        assert!(!state.stopping);
+        assert!(state.custom_visible);
+
+        // A live worker does latch it until Progress::Finished clears it.
+        assert!(request_cancel(&mut state, true));
+        assert!(state.stopping);
+        assert!(!state.custom_visible);
+        apply(
+            &mut state,
+            Progress::Finished(job_report(vec![file_report(Status::Skipped)])),
+        );
+        assert!(!state.stopping);
     }
 
     #[test]
