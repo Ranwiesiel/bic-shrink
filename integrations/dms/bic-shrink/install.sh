@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -eu
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+config_root=${XDG_CONFIG_HOME:-$HOME/.config}
+target=$config_root/dms/plugins/bicShrink
+
+files="plugin.json Launcher.qml Settings.qml StartupCheck.qml parser.js"
+
+for file in $files; do
+    if [ ! -f "$script_dir/$file" ]; then
+        printf 'error: missing %s\n' "$script_dir/$file" >&2
+        exit 1
+    fi
+done
+
+mkdir -p "$target"
+for file in $files; do
+    cp "$script_dir/$file" "$target/$file"
+done
+
+printf 'Installed bicShrink to %s\n' "$target"
+printf 'Enable it in Settings -> Plugins -> Scan for Plugins, then turn on "Built-in Compress".\n'
+printf 'Reload after edits: dms ipc call plugins reload bicShrink\n'
+
+if ! command -v bic >/dev/null 2>&1; then
+    printf '\nwarning: bic is not on PATH; the plugin startup check will block activation.\n' >&2
+    cli_source=$(CDPATH= cd -- "$script_dir/../../../crates/bic-cli" 2>/dev/null && pwd \
+        || printf '%s' "$script_dir/../../../crates/bic-cli")
+    printf 'Install it with: cargo install --path %s\n' "$cli_source" >&2
+fi
