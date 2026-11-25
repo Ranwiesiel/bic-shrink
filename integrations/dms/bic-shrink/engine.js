@@ -125,7 +125,9 @@ function createEngine(host) {
                 ? host.parser.probeWarnings(probe)
                 : [];
             for (var w = 0; w < warnings.length; w++) {
-                accumulatedWarnings.push(warnings[w]);
+                if (accumulatedWarnings.indexOf(warnings[w]) === -1) {
+                    accumulatedWarnings.push(warnings[w]);
+                }
             }
 
             probeNext(paths, targetBytes, index + 1, accumulatedWarnings);

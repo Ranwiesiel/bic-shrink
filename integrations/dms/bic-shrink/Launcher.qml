@@ -12,7 +12,6 @@ QtObject {
 
     property var pluginService: null
     property string pluginId: "bicShrink"
-    property bool busy: false
     property var lastResult: null
     property var homeDir: ""
     property bool homeLoaded: false
@@ -75,8 +74,6 @@ QtObject {
             pendingWarningVar.set(val);
         },
         onResult: function (report, exitCode) {
-            root.busy = false;
-
             if (exitCode === 124) {
                 root.confirmedWarnings = [];
                 var timeoutLine = Parser.formatReport({}, 124);
@@ -321,28 +318,21 @@ QtObject {
         }
 
         if (prefix === "continue") {
-            if (root.busy) {
-                ToastService.showInfo("Busy", "A compression is already running.");
-                return;
-            }
             root.takeConfirmedWarnings(parsed.path);
-            root.busy = true;
-            root.engine.confirm();
+            var confirmed = root.engine.confirm();
+            if (!confirmed) {
+                ToastService.showInfo("Busy", "A compression is already running.");
+            }
             return;
         }
 
-        if (root.busy) {
-            ToastService.showInfo("Busy", "A compression is already running.");
-            return;
-        }
-
-        root.busy = true;
         root.confirmedWarnings = [];
         root.pendingWarningVar.set(null);
-        ToastService.showInfo("Compressing", displayName(parsed.path));
         var started = root.engine.start([parsed.path], parsed.targetBytes);
-        if (!started) {
-            root.busy = false;
+        if (started) {
+            ToastService.showInfo("Compressing", displayName(parsed.path));
+        } else {
+            ToastService.showInfo("Busy", "A compression is already running.");
         }
     }
 
