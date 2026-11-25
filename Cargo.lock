@@ -251,6 +251,7 @@ version = "0.1.0"
 name = "bic-ipc"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bic-core",
  "serde",
  "serde_json",

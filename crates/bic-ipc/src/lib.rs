@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 
 pub use bic_core::report::{FileReport, JobReport, Params, PolicyChoice, Status, Warning, SCHEMA};
@@ -47,4 +48,63 @@ impl Request {
             Err(SchemaError(found))
         }
     }
+}
+
+/// `k`/`kb` and `m`/`mb` are binary multiples (1024 and 1_048_576); a bare
+/// number is a byte count. Spacing is insignificant and `,` == `.`.
+pub fn parse_target(s: &str) -> Result<u64> {
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let lower = compact.to_ascii_lowercase();
+    let (number, multiplier) = if let Some(rest) = lower.strip_suffix("kb") {
+        (&compact[..rest.len()], 1024)
+    } else if let Some(rest) = lower.strip_suffix("mb") {
+        (&compact[..rest.len()], 1024 * 1024)
+    } else if let Some(rest) = lower.strip_suffix('k') {
+        (&compact[..rest.len()], 1024)
+    } else if let Some(rest) = lower.strip_suffix('m') {
+        (&compact[..rest.len()], 1024 * 1024)
+    } else {
+        (compact.as_str(), 1)
+    };
+
+    let decimal = number.replace(',', ".");
+    let bytes =
+        decimal_value(&decimal, multiplier).ok_or_else(|| anyhow!("invalid target: {s:?}"))?;
+    if bytes < 10_000 {
+        bail!("target must be at least 10 KB (got {bytes} bytes)");
+    }
+    Ok(bytes)
+}
+
+/// Exact decimal conversion with round-to-nearest; avoids float drift on
+/// fractional sizes such as `1,5 MB`.
+fn decimal_value(decimal: &str, multiplier: u64) -> Option<u64> {
+    if decimal.is_empty() {
+        return None;
+    }
+    let (whole, frac) = match decimal.split_once('.') {
+        Some((whole, frac)) => (whole, Some(frac)),
+        None => (decimal, None),
+    };
+    if !whole.is_empty() && !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let base = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u64>().ok()?
+    };
+    let mut value = base.checked_mul(multiplier)?;
+    if let Some(frac) = frac {
+        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        // Beyond 18 digits the discarded contribution is far below one byte.
+        let keep = frac.len().min(18);
+        let digits = frac[..keep].parse::<u128>().ok()?;
+        let scale = 10u128.pow(keep as u32);
+        let extra = (digits * multiplier as u128 + scale / 2) / scale;
+        value = value.checked_add(extra as u64)?;
+    }
+    Some(value)
 }
