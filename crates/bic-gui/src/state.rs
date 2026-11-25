@@ -1,0 +1,439 @@
+//! Pure fold from `bic_core::exec::Progress` into a renderable `ViewState`.
+//!
+//! Slint bindings read `ViewState`; they never interpret events directly.
+
+use std::path::PathBuf;
+
+use bic_core::exec::{Progress, StageName};
+use bic_core::report::{FileReport, JobReport, Warning};
+use bic_core::Status;
+
+use crate::argv::Launch;
+
+#[derive(Debug, Clone)]
+pub struct FileView {
+    pub index: usize,
+    pub total: usize,
+    pub name: String,
+    pub status: Option<Status>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResultView {
+    pub reached_all: bool,
+    pub summary: String,
+    pub auto_close: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ViewState {
+    pub files: Vec<FileView>,
+    /// First produced output, used by §3.1 "Show in folder". The engine reports
+    /// it as a string; it stays `None` for skipped/unreachable files.
+    pub output_path: Option<PathBuf>,
+    /// Reserved exclusively for §7.5 warning labels; never overwritten by
+    /// the unreachable message (signed PDFs can be both).
+    pub warning: Option<String>,
+    pub unreachable_text: Option<String>,
+    pub stage: Option<StageName>,
+    pub try_harder: bool,
+    pub custom_visible: bool,
+    pub stopping: bool,
+    pub result: Option<ResultView>,
+    pub show_folder: bool,
+    pub target_bytes: u64,
+    pub allow_lower: bool,
+}
+
+/// Build the initial view from the invocation form. Only bare-path launches
+/// open Custom mode; `--request` and `--preset` are unattended and never do.
+pub fn initial_view(launch: &Launch) -> ViewState {
+    ViewState {
+        custom_visible: matches!(launch, Launch::Custom { .. }),
+        ..ViewState::default()
+    }
+}
+
+/// §7.4 "Try harder…": restart with the target that was just reported as
+/// unreachable and unlock lower quality so the engine can search below the
+/// acceptable-quality floor.
+pub fn try_harder_launch(state: &ViewState, paths: &[PathBuf]) -> Launch {
+    Launch::Custom {
+        paths: paths.to_vec(),
+        target: Some(state.target_bytes),
+        allow_lower: true,
+    }
+}
+
+/// Handle a Cancel press. Only a live worker can be cancelled: latch
+/// "Stopping…" then, and leave the view untouched otherwise so the caller can
+/// dismiss the window instead of stranding a permanently-stuck UI.
+pub fn request_cancel(state: &mut ViewState, job_active: bool) -> bool {
+    if !job_active {
+        return false;
+    }
+    state.stopping = true;
+    state.try_harder = false;
+    state.custom_visible = false;
+    true
+}
+
+/// Fold one engine event into the renderable state. Pure: no I/O, no channel,
+/// no Slint handles. Ordering matters — the caller must feed events in the
+/// order `bic_core::exec` emits them.
+pub fn apply(state: &mut ViewState, event: Progress) {
+    match event {
+        Progress::FileStarted { index, total, path } => {
+            state.files.push(FileView {
+                index,
+                total,
+                name: path.to_string_lossy().into_owned(),
+                status: None,
+            });
+            // A new file supersedes the previous file's transient banner and
+            // result. Later events for this file re-populate them.
+            state.warning = None;
+            state.stage = None;
+            state.result = None;
+            state.unreachable_text = None;
+            state.try_harder = false;
+            state.show_folder = false;
+            state.output_path = None;
+        }
+        Progress::Warning { warnings, .. } => {
+            // Spec §7.5: a label, shown before any encoding, not a modal. One
+            // banner slot exists, so the first warning wins.
+            if let Some(warning) = warnings.first() {
+                state.warning = Some(warning_label(warning).to_owned());
+            }
+        }
+        Progress::Stage { stage, .. } => {
+            // Do not clear `warning`: it must stay visible through Encoding
+            // and Finished for this file.
+            state.stage = Some(stage);
+        }
+        Progress::FileFinished { index, report } => {
+            state.target_bytes = report.target_bytes;
+            // §3.1 reveals the produced file; the first output wins so a
+            // multi-file batch never selects a later file instead.
+            if state.output_path.is_none() {
+                state.output_path = report.output.as_ref().map(PathBuf::from);
+            }
+            if let Some(file) = state.files.iter_mut().find(|file| file.index == index) {
+                file.status = Some(report.status.clone());
+            }
+            if report.status == Status::Unreachable {
+                // Spec §7.4: closest-achievable message, Try harder…, Cancel,
+                // and never a success result or a folder button. The §7.5
+                // `warning` label stays untouched — a signed PDF can be both
+                // warned about and unreachable (controller ruling).
+                state.try_harder = true;
+                state.unreachable_text = Some(unreachable_summary(&report));
+            }
+        }
+        Progress::Finished(job) => {
+            // "Stopping…" was a request, not an outcome; the report is.
+            state.stopping = false;
+            apply_job_report(state, &job);
+        }
+    }
+}
+
+/// Exact §7.5 banner strings, as enumerated in the GUI design §5.
+pub fn warning_label(warning: &Warning) -> &'static str {
+    match warning {
+        Warning::SignatureInvalidated => "signature invalidated",
+        Warning::Encrypted => "encrypted",
+        Warning::AnimatedRefused => "animated refused",
+        Warning::UnsupportedFormat => "unsupported format",
+    }
+}
+
+fn apply_job_report(state: &mut ViewState, job: &JobReport) {
+    if let Some(first) = job.files.first() {
+        state.target_bytes = first.target_bytes;
+    }
+    // Statuses come from the fold, not from the final report: a cancelled file
+    // emits no FileFinished event, so its status stays `None` here and can
+    // never be counted as a success.
+    let reached_all = !state.files.is_empty()
+        && state
+            .files
+            .iter()
+            .all(|file| file.status == Some(Status::Ok));
+    let ok = state
+        .files
+        .iter()
+        .filter(|file| file.status == Some(Status::Ok))
+        .count();
+    let total = state
+        .files
+        .first()
+        .map(|file| file.total)
+        .unwrap_or(state.files.len());
+    let summary = format!("Compressed {ok} of {total} files.");
+    state.result = Some(ResultView {
+        reached_all,
+        summary,
+        auto_close: reached_all,
+    });
+    state.show_folder = reached_all;
+}
+
+fn unreachable_summary(report: &FileReport) -> String {
+    let target = format_bytes(report.target_bytes);
+    match report.min_achievable_bytes {
+        Some(min) => format!(
+            "Can't reach {target}. Closest is {} at acceptable quality.",
+            format_bytes(min)
+        ),
+        None => format!(
+            "Can't reach {target}. Even the lowest quality cannot fit it. \
+             Try a smaller page range or fewer images."
+        ),
+    }
+}
+
+/// Binding §10-style human size (decimal KB/MB), matching the §7.4 example
+/// "Can't reach 500 KB. Closest is 610 KB at acceptable quality."
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+    } else if bytes >= 1_000 {
+        format!("{} KB", (bytes as f64 / 1_000.0).round() as u64)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::argv::Launch;
+    use bic_core::exec::{Progress, StageName};
+    use bic_core::report::{FileReport, JobReport, Params, Warning};
+    use bic_core::{Class, Status, SCHEMA};
+    use std::path::PathBuf;
+
+    fn file_report(status: Status) -> FileReport {
+        let reached = status == Status::Ok;
+        FileReport {
+            input: "doc.pdf".into(),
+            output: None,
+            status,
+            in_bytes: 1_000,
+            out_bytes: None,
+            target_bytes: 500_000,
+            reached,
+            min_achievable_bytes: None,
+            policy: Class::Document,
+            params: Params::default(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn job_report(files: Vec<FileReport>) -> JobReport {
+        JobReport {
+            schema: SCHEMA,
+            started_at: "2026-11-25T00:00:00Z".into(),
+            duration_ms: 1,
+            files,
+        }
+    }
+
+    fn start(state: &mut ViewState) {
+        apply(
+            state,
+            Progress::FileStarted {
+                index: 0,
+                total: 1,
+                path: "doc.pdf".into(),
+            },
+        );
+    }
+
+    #[test]
+    fn warning_is_visible_before_encoding() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        apply(
+            &mut state,
+            Progress::Warning {
+                index: 0,
+                warnings: vec![Warning::SignatureInvalidated],
+            },
+        );
+        assert_eq!(state.warning.as_deref(), Some("signature invalidated"));
+        // The warning is a label shown before any work starts, not a modal.
+        assert_eq!(state.stage, None);
+
+        apply(
+            &mut state,
+            Progress::Stage {
+                index: 0,
+                stage: StageName::Encoding,
+            },
+        );
+        assert_eq!(state.warning.as_deref(), Some("signature invalidated"));
+        assert_eq!(state.stage, Some(StageName::Encoding));
+    }
+
+    #[test]
+    fn unreachable_opens_try_harder() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        // A signed PDF that cannot reach target is a core use case: the §7.5
+        // warning and the §7.4 closest-achievable message must coexist.
+        apply(
+            &mut state,
+            Progress::Warning {
+                index: 0,
+                warnings: vec![Warning::SignatureInvalidated],
+            },
+        );
+        let mut report = file_report(Status::Unreachable);
+        report.min_achievable_bytes = Some(610_000);
+        apply(&mut state, Progress::FileFinished { index: 0, report });
+
+        assert!(state.try_harder);
+        assert!(state.result.is_none());
+        assert!(!state.show_folder);
+        assert_eq!(state.files[0].status, Some(Status::Unreachable));
+        assert_eq!(state.warning.as_deref(), Some("signature invalidated"));
+        let summary = state
+            .unreachable_text
+            .as_deref()
+            .expect("no closest-achievable summary");
+        assert!(summary.contains("Closest is"), "{summary}");
+        assert!(summary.contains("610 KB"), "{summary}");
+    }
+
+    #[test]
+    fn skipped_file_is_not_reported_as_success() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        apply(
+            &mut state,
+            Progress::FileFinished {
+                index: 0,
+                report: file_report(Status::Skipped),
+            },
+        );
+        apply(
+            &mut state,
+            Progress::Finished(job_report(vec![file_report(Status::Skipped)])),
+        );
+
+        assert_eq!(state.files[0].status, Some(Status::Skipped));
+        let result = state.result.as_ref().expect("no result after Finished");
+        assert!(!result.reached_all);
+        assert!(!result.auto_close);
+        assert!(!state.show_folder);
+    }
+
+    #[test]
+    fn full_success_auto_closes() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        apply(
+            &mut state,
+            Progress::FileStarted {
+                index: 1,
+                total: 2,
+                path: "other.pdf".into(),
+            },
+        );
+        let mut first = file_report(Status::Ok);
+        first.output = Some("doc-compressed.pdf".into());
+        apply(
+            &mut state,
+            Progress::FileFinished {
+                index: 0,
+                report: first,
+            },
+        );
+        let mut second = file_report(Status::Ok);
+        second.output = Some("other-compressed.pdf".into());
+        apply(
+            &mut state,
+            Progress::FileFinished {
+                index: 1,
+                report: second,
+            },
+        );
+        apply(
+            &mut state,
+            Progress::Finished(job_report(vec![
+                file_report(Status::Ok),
+                file_report(Status::Ok),
+            ])),
+        );
+
+        let result = state.result.as_ref().expect("no result after Finished");
+        assert!(result.reached_all);
+        assert!(result.auto_close);
+        assert!(state.show_folder);
+        // §3.1 reveals the produced output; a later file cannot replace it.
+        assert_eq!(state.output_path, Some(PathBuf::from("doc-compressed.pdf")));
+    }
+
+    #[test]
+    fn try_harder_prefills_target_and_unlocks_lower_quality() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        let mut report = file_report(Status::Unreachable);
+        report.target_bytes = 500_000;
+        report.min_achievable_bytes = Some(610_000);
+        apply(&mut state, Progress::FileFinished { index: 0, report });
+
+        assert!(state.try_harder);
+        let paths = vec![PathBuf::from("doc.pdf")];
+        match try_harder_launch(&state, &paths) {
+            Launch::Custom {
+                paths: got,
+                target,
+                allow_lower,
+            } => {
+                assert_eq!(got, paths);
+                assert_eq!(target, Some(500_000));
+                assert!(allow_lower);
+            }
+            other => panic!("expected a Custom launch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cancel_without_a_job_does_not_latch_stopping() {
+        let mut state = ViewState::default();
+        state.custom_visible = true;
+        // Custom panel Cancel before Compress: no worker, so no "Stopping…".
+        assert!(!request_cancel(&mut state, false));
+        assert!(!state.stopping);
+        assert!(state.custom_visible);
+
+        // A live worker does latch it until Progress::Finished clears it.
+        assert!(request_cancel(&mut state, true));
+        assert!(state.stopping);
+        assert!(!state.custom_visible);
+        apply(
+            &mut state,
+            Progress::Finished(job_report(vec![file_report(Status::Skipped)])),
+        );
+        assert!(!state.stopping);
+    }
+
+    #[test]
+    fn custom_visibility_is_driven_by_launch_kind() {
+        let bare = Launch::Custom {
+            paths: vec![PathBuf::from("doc.pdf")],
+            target: None,
+            allow_lower: false,
+        };
+        let preset = Launch::Preset {
+            target: 500_000,
+            paths: vec![PathBuf::from("doc.pdf")],
+        };
+        assert!(initial_view(&bare).custom_visible);
+        assert!(!initial_view(&preset).custom_visible);
+    }
+}

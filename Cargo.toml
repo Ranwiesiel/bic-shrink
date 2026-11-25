@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "xtask"]
 resolver = "2"
 
 [workspace.package]
@@ -28,16 +28,20 @@ clap = { version = "4", features = ["derive"] }
 time = { version = "0.3", features = ["formatting"] }
 tempfile = "3"
 toml = "0.8"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06"] }
+slint-build = "1.19"
+raw-window-handle = "0.6"
+windows-sys = "0.61"
 assert_cmd = "2"
 
 [profile.release]
 lto = "fat"
 codegen-units = 1
-# Deliberate deviation from the plan's locked `panic = "abort"` (final-review
-# ruling 36): mozjpeg reports libjpeg errors by unwinding, and `bic-core`
-# contains that with `catch_unwind`. Under `abort` that containment is inert in
-# release builds and one bad image kills the whole unattended batch, violating
-# spec §8.2 ("one bad file never fails the batch"). Slightly larger binary;
-# measure against M1's 150 ms budget when the GUI lands.
+# Deliberate deviation from binding spec §5's pinned `panic = "abort"`
+# (ledger ruling 35); the approved M1 design/plan specify `panic = "unwind"`.
+# mozjpeg reports libjpeg errors by unwinding, and `bic-core` contains that
+# with `catch_unwind`. Under `abort` that containment is inert in release
+# builds and one bad image kills the whole unattended batch, violating
+# spec §8.2 ("one bad file never fails the batch"). Slightly larger binary.
 panic = "unwind"
 strip = "symbols"
