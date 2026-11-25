@@ -1,0 +1,176 @@
+// Shared compression engine for DMS plugin components (launcher, widget, daemon).
+// Pure orchestration: all I/O, process execution, notifications, and persistence
+// are delegated to the host adapter object.
+
+function createEngine(host) {
+    var busy = false;
+
+    function getBinary() {
+        return host.getSetting("bicBinary", "bic");
+    }
+
+    function runCompress(paths, targetBytes) {
+        var binary = getBinary();
+        var argv = [binary, "compress", "--target", String(targetBytes), "--json"];
+
+        var policy = host.getSetting("policy", "auto");
+        if (policy !== "auto") {
+            argv.push("--policy", policy);
+        }
+
+        var allowLowerQuality = host.getSetting("allowLowerQuality", false);
+        if (allowLowerQuality === true || allowLowerQuality === "true") {
+            argv.push("--allow-lower-quality");
+        }
+
+        var outDir = host.getSetting("outDir", "");
+        if (outDir !== null && outDir !== undefined && String(outDir) !== "") {
+            argv.push("--out-dir", String(outDir));
+        }
+
+        argv.push("--");
+        for (var i = 0; i < paths.length; i++) {
+            argv.push(paths[i]);
+        }
+
+        host.run(argv, 120000, function (stdout, exitCode) {
+            busy = false;
+            if (host.setPending) {
+                host.setPending(null);
+            }
+
+            var report = null;
+            try {
+                report = JSON.parse(String(stdout === null || stdout === undefined ? "" : stdout));
+            } catch (e) {
+                report = null;
+            }
+
+            if (host.onResult) {
+                host.onResult(report, exitCode);
+            }
+        });
+    }
+
+    function probeNext(paths, targetBytes, index, accumulatedWarnings) {
+        if (index >= paths.length) {
+            if (accumulatedWarnings.length > 0) {
+                busy = false;
+                if (host.setPending) {
+                    host.setPending({
+                        paths: paths.slice(),
+                        targetBytes: targetBytes,
+                        warnings: accumulatedWarnings.slice()
+                    });
+                }
+                var firstWarningText = host.parser && host.parser.warningText
+                    ? host.parser.warningText(accumulatedWarnings[0])
+                    : String(accumulatedWarnings[0]);
+                if (host.notify) {
+                    host.notify("Warnings found", firstWarningText, false);
+                }
+                if (host.openConfirmation) {
+                    host.openConfirmation();
+                }
+            } else {
+                runCompress(paths, targetBytes);
+            }
+            return;
+        }
+
+        var path = paths[index];
+        var binary = getBinary();
+        var argv = [binary, "probe", "--json", "--", path];
+
+        host.run(argv, 15000, function (stdout, exitCode) {
+            if (exitCode !== 0) {
+                busy = false;
+                if (host.notify) {
+                    if (exitCode === 124) {
+                        host.notify("Probe interrupted", "bic probe timed out after 15 seconds.", true);
+                    } else {
+                        host.notify("Probe failed", "bic could not probe this path (exit code " + String(exitCode) + ").", true);
+                    }
+                }
+                return;
+            }
+
+            var probe = null;
+            try {
+                probe = JSON.parse(String(stdout === null || stdout === undefined ? "" : stdout));
+            } catch (e) {
+                probe = null;
+            }
+
+            if (!probe) {
+                busy = false;
+                if (host.notify) {
+                    host.notify("Probe failed", "bic probe did not return a readable report.", true);
+                }
+                return;
+            }
+
+            if (probe.encrypted === true) {
+                busy = false;
+                if (host.notify) {
+                    var encMsg = host.parser && host.parser.warningText
+                        ? host.parser.warningText("encrypted")
+                        : "This file is encrypted and cannot be compressed.";
+                    host.notify("Compression refused", encMsg, true);
+                }
+                return;
+            }
+
+            var warnings = host.parser && host.parser.probeWarnings
+                ? host.parser.probeWarnings(probe)
+                : [];
+            for (var w = 0; w < warnings.length; w++) {
+                accumulatedWarnings.push(warnings[w]);
+            }
+
+            probeNext(paths, targetBytes, index + 1, accumulatedWarnings);
+        });
+    }
+
+    function start(paths, targetBytes) {
+        if (busy) {
+            return false;
+        }
+        if (host.getPending && host.getPending() !== null) {
+            return false;
+        }
+        if (!paths || paths.length === 0) {
+            return false;
+        }
+
+        busy = true;
+        probeNext(paths, targetBytes, 0, []);
+        return true;
+    }
+
+    function confirm() {
+        var pending = host.getPending ? host.getPending() : null;
+        if (!pending) {
+            return false;
+        }
+        if (host.setPending) {
+            host.setPending(null);
+        }
+        busy = true;
+        runCompress(pending.paths, pending.targetBytes);
+        return true;
+    }
+
+    function cancel() {
+        busy = false;
+        if (host.setPending) {
+            host.setPending(null);
+        }
+    }
+
+    return {
+        start: start,
+        confirm: confirm,
+        cancel: cancel
+    };
+}
