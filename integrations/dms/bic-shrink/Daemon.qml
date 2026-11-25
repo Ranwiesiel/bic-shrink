@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import Quickshell.Io
 import qs.Common
 import qs.Services
@@ -59,7 +60,7 @@ PluginComponent {
             }
         },
         openConfirmation: function () {
-            // Daemon surfaces typically notify or rely on UI surfaces for confirmation
+            Quickshell.execDetached(["dms", "ipc", "call", "launcher", "openQuery", "!shrink continue"]);
         }
     })
 
