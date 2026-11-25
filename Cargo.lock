@@ -500,10 +500,16 @@ dependencies = [
 name = "bic-gui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bic-core",
+ "bic-ipc",
  "raw-window-handle",
+ "serde",
+ "serde_json",
  "slint",
  "slint-build",
+ "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]

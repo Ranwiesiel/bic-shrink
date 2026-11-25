@@ -1,3 +1,5 @@
+mod argv;
+mod config;
 mod state;
 mod trace;
 
@@ -72,8 +74,16 @@ fn main() {
     let trace = Trace::new(SystemClock, std::env::var_os("BIC_TRACE").is_some());
     trace.checkpoint("main");
 
-    // Task 6 replaces this marker with argv/request parsing.
     trace.checkpoint("args");
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // Schema/JSON errors exit here, before any Slint component exists.
+    let _launch = match argv::parse(&args) {
+        Ok(launch) => launch,
+        Err(err) => {
+            eprintln!("bic-gui: {err:#}");
+            std::process::exit(2);
+        }
+    };
 
     let app = AppWindow::new().expect("bic-gui: cannot create window");
     trace.checkpoint("ui");
