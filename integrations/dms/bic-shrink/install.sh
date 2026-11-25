@@ -3,7 +3,9 @@ set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 config_root=${XDG_CONFIG_HOME:-$HOME/.config}
+data_root=${XDG_DATA_HOME:-$HOME/.local/share}
 target=$config_root/dms/plugins/bicShrink
+apps_target=$data_root/applications
 
 files="plugin.json Launcher.qml Settings.qml StartupCheck.qml parser.js engine.js BarWidget.qml Daemon.qml"
 
@@ -14,13 +16,36 @@ for file in $files; do
     fi
 done
 
+if [ ! -f "$script_dir/open-with.py" ]; then
+    printf 'error: missing %s\n' "$script_dir/open-with.py" >&2
+    exit 1
+fi
+
+desktop_files="bic-compress-500k.desktop bic-compress-1m.desktop bic-compress-2m.desktop"
+for df in $desktop_files; do
+    if [ ! -f "$script_dir/desktop/$df" ]; then
+        printf 'error: missing %s\n' "$script_dir/desktop/$df" >&2
+        exit 1
+    fi
+done
+
 mkdir -p "$target"
 for file in $files; do
     cp "$script_dir/$file" "$target/$file"
 done
 
+cp "$script_dir/open-with.py" "$target/open-with.py"
+chmod +x "$target/open-with.py"
+
+mkdir -p "$apps_target"
+for df in $desktop_files; do
+    sed "s|Exec=.*open-with.py|Exec=$target/open-with.py|" "$script_dir/desktop/$df" > "$apps_target/$df"
+done
+
 printf 'Installed bicShrink to %s\n' "$target"
-printf 'Enable it in Settings -> Plugins -> Scan for Plugins, then turn on "Built-in Compress".\n'
+printf 'Installed desktop entries to %s\n' "$apps_target"
+printf 'Rescan plugins: dms ipc call plugin-scan rescan\n'
+printf 'Enable plugin: dms ipc call plugins enable bicShrink\n'
 printf 'Reload after edits: dms ipc call plugins reload bicShrink\n'
 
 if ! command -v bic >/dev/null 2>&1; then

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Built-in Compress — 2 MB
+Exec=/usr/bin/python3 open-with.py 2097152 %F
+MimeType=application/pdf;image/jpeg;image/png;image/webp;
+Terminal=false
+NoDisplay=false
+Icon=compress

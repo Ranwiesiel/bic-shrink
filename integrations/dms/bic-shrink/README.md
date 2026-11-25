@@ -27,6 +27,8 @@ at another copy for execution, but it does not satisfy the startup check.
 
 ## Usage
 
+### Launcher
+
 Type the trigger followed by a path:
 
 ```text
@@ -53,6 +55,18 @@ Paths must be absolute or start with `~`. Relative paths are rejected because th
 shell's working directory is not a stable base. Spaces and Unicode are preserved,
 and there is no shell expansion, globbing, or quote processing. Each invocation
 handles exactly one file.
+
+### Zero-typing gestures
+
+In addition to launcher typing, Built-in Compress supports zero-typing workflows:
+
+- **Open With entries**: Right-click any supported file (`.pdf`, `.jpg`, `.png`, `.webp`) in your file manager and choose:
+  - **Built-in Compress — 500 KB**
+  - **Built-in Compress — 1 MB**
+  - **Built-in Compress — 2 MB**
+  These named Open With targets override the configured `defaultTarget`.
+- **Drag-and-drop gesture**: Drag files directly onto the bar widget to compress them.
+- **Picker gesture**: Click the bar widget to open a native file picker dialog and select files without typing.
 
 ## Pre-flight warnings
 

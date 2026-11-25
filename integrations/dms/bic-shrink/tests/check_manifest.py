@@ -17,4 +17,14 @@ for field in ("settings", "startupCheck"):
     assert (root / m[field]).is_file(), (field, m[field])
 for comp_name, comp_path in m["components"].items():
     assert (root / comp_path).is_file(), (comp_name, comp_path)
+
+wrapper = root / "open-with.py"
+assert wrapper.is_file(), wrapper
+for name in ("bic-compress-500k.desktop", "bic-compress-1m.desktop", "bic-compress-2m.desktop"):
+    text = (root / "desktop" / name).read_text()
+    assert "Exec=" in text and "%F" in text, name
+    assert "MimeType=" in text and "application/pdf" in text, name
+    assert "Terminal=false" in text, name
+installer = (root / "install.sh").read_text()
+assert "bic-compress-500k.desktop" in installer, installer
 print("manifest ok")
