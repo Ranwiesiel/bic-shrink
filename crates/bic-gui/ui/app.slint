@@ -1,0 +1,68 @@
+import "../assets/NotoSans-Regular.ttf";
+
+export component AppWindow inherits Window {
+    width: 420px;
+    height: 180px;
+    title: "Built-in Compress";
+    default-font-family: "Noto Sans";
+
+    in-out property <string> file-name: "";
+    in-out property <string> stage-text: "Starting…";
+    in-out property <string> warning-text: "";
+    in-out property <bool> try-harder-visible: false;
+    in-out property <bool> custom-visible: false;
+    in-out property <bool> stopping: false;
+    in-out property <string> target-text: "1 MB";
+    in-out property <string> policy-text: "auto";
+    in-out property <bool> allow-lower: false;
+    in-out property <string> result-text: "";
+    in-out property <bool> show-folder-visible: false;
+
+    callback cancel-requested();
+    callback try-harder-requested();
+    callback compress-requested();
+    callback show-in-folder-requested();
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+
+        Text {
+            text: "Built-in Compress";
+            font-family: "Noto Sans";
+            font-size: 16px;
+        }
+        Text {
+            text: root.file-name;
+            font-family: "Noto Sans";
+            font-size: 12px;
+        }
+        Text {
+            text: root.stage-text;
+            font-family: "Noto Sans";
+            font-size: 12px;
+        }
+        Rectangle {
+            height: 10px;
+            background: #e6e6e6;
+            Rectangle {
+                width: 38%;
+                height: 100%;
+                background: #4a90d9;
+            }
+        }
+        Text {
+            text: root.warning-text;
+            font-family: "Noto Sans";
+            font-size: 11px;
+            color: #a00000;
+            visible: root.warning-text != "";
+        }
+        Text {
+            text: root.result-text;
+            font-family: "Noto Sans";
+            font-size: 11px;
+            visible: root.result-text != "";
+        }
+    }
+}
