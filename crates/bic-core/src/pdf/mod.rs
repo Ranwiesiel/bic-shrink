@@ -186,7 +186,10 @@ pub fn compress_pdf(
                 target_dpi: dpi,
                 quality: policy.q_floor,
             },
+            cancel,
         )
+        // anyhow's downcast walks context layers, so the Cancelled sentinel
+        // from tier 1 is still visible to exec.rs through this wrapper.
         .map_err(|e| SearchError::Probe(e.context(format!("tier 1 at {dpi} dpi"))))?;
         let encoded = save_pdf(&mut trial).map_err(SearchError::Probe)?;
         Ok((encoded.len(), encoded))
@@ -497,6 +500,7 @@ mod tests {
                 target_dpi: retained_dpi as f32,
                 quality: out.params.quality.unwrap(),
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let after = analyse(&trial);
