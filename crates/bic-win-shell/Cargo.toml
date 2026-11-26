@@ -11,8 +11,12 @@ crate-type = ["cdylib", "rlib"]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Com",
+    "Win32_System_LibraryLoader",
     "Win32_UI_Shell",
 ] }
+# `#[implement]` expands to ::windows_core paths, so the core crate must be a
+# direct dependency even though `windows::core` re-exports it.
+windows-core = "0.62"
 
 [dev-dependencies]
 bic-ipc = { path = "../bic-ipc" }
