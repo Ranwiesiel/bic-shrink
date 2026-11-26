@@ -81,6 +81,7 @@ try {
         Assert-Contains $sign 'BIC_PFX_PASSWORD' 'sign password env var'
         Assert-Contains $sign 'SmartScreen' 'sign SmartScreen limitation'
         Assert-Contains $sign 'release certificate' 'sign release certificate gate'
+        Assert-Contains $sign 'Remove-Item -LiteralPath $pfxFile -Force' 'sign generated dev pfx cleanup'
 
         # No output/error statement may mention the secret value, its real
         # variable ($pfxSecret), or its env var ($env:... / BIC_PFX_PASSWORD).
@@ -108,6 +109,33 @@ try {
         }
     }
 
+    # --- 2b. sign.ps1 -Preview: defaults, sibling output, containment guard ---
+    # -Preview resolves defaults and prints tool commands without a cert, a
+    # store import, or an SDK tool invocation, so it is safe on this host.
+    $signScript = Join-Path $windowsDir 'sign.ps1'
+    $previewStaging = Join-Path $windowsDir 'staging'
+    $previewDefaultOutput = Join-Path (Join-Path (Split-Path -Parent $previewStaging) 'output') 'BuiltInCompress.msix'
+    $previewOutput = ''
+    try {
+        $previewOutput = (@(& $signScript -Mode dev -Preview 2>&1) | ForEach-Object { $_.ToString() }) -join "`n"
+    } catch {
+        Add-Failure "FAIL [sign preview invocation]: $_"
+    }
+    Assert-Contains $previewOutput ("MakeAppx pack /o /nv /d '{0}' /p '{1}'" -f $previewStaging, $previewDefaultOutput) 'sign default pack command uses sibling output'
+    Assert-Contains $previewOutput "SignTool sign /fd SHA256 /a" 'sign preview sign command'
+    Assert-Absent $previewOutput "$previewStaging\" 'sign preview does not write into staging'
+
+    $insideSource = Join-Path $previewStaging 'BuiltInCompress.msix'
+    $guardThrew = $false
+    try {
+        [void](@(& $signScript -Mode dev -Output $insideSource -Preview 2>&1))
+    } catch {
+        $guardThrew = $true
+    }
+    if (-not $guardThrew) {
+        Add-Failure 'FAIL [sign output guard]: -Output inside -SourceDir was accepted'
+    }
+
     # --- 3. Sparse registration scripts: preview is exact and inert ----------
     $register = Read-Source 'register-sparse.ps1'
     if ($null -ne $register) {
@@ -120,6 +148,8 @@ try {
         Assert-Contains $unregister 'Remove-AppxPackage' 'unregister live cmdlet'
         Assert-Contains $unregister 'if (-not $Preview)' 'unregister preview gate'
         Assert-Contains $unregister 'BuiltInCompress' 'unregister package name'
+        Assert-Contains $unregister "[ValidateSet('BuiltInCompress')]" 'unregister ValidateSet'
+        Assert-Contains $unregister "[string]::Equals(`$PackageName, 'BuiltInCompress'" 'unregister hard guard'
     }
 
     $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('bic-package-test-' + [guid]::NewGuid().ToString('N'))
@@ -154,6 +184,26 @@ try {
     Assert-Absent $registerOutput 'LIVE CALL' 'no live Add-AppxPackage in preview'
     Assert-Absent $unregisterOutput 'LIVE CALL' 'no live Remove-AppxPackage in preview'
 
+    # -PackageName defaults to BuiltInCompress and an arbitrary name is refused.
+    $unregisterDefaultOutput = ''
+    try {
+        $unregisterDefaultOutput = (@(& $unregisterScript -Preview 2>&1) | ForEach-Object { $_.ToString() }) -join "`n"
+    } catch {
+        Add-Failure "FAIL [unregister default preview invocation]: $_"
+    }
+    Assert-Contains $unregisterDefaultOutput $expectedRemove 'preview default Remove-AppxPackage command'
+    Assert-Absent $unregisterDefaultOutput 'LIVE CALL' 'no live call in default preview'
+
+    $badNameRejected = $false
+    try {
+        [void](@(& $unregisterScript -PackageName 'SomeOtherPackage' -Preview 2>&1))
+    } catch {
+        $badNameRejected = $true
+    }
+    if (-not $badNameRejected) {
+        Add-Failure 'FAIL [unregister package guard]: arbitrary package name was accepted'
+    }
+
     # --- 4. setup.iss: M3a transition, rename staging, Assets casing ----------
     $iss = Read-Source 'installer\setup.iss'
     if ($null -ne $iss) {
@@ -167,6 +217,7 @@ try {
         Assert-Contains $iss 'bic-win-shell.dll' 'installer release DLL DestName'
         Assert-Contains $iss 'DestName:' 'installer staged copy-rename'
         Assert-Contains $iss 'AppxManifest.xml' 'installer staged manifest'
+        Assert-Contains $iss '{#PackageDir}\BuiltInCompress.msix' 'installer signed package from sibling output'
         # Manifest references Assets\... with a backslash: preserve exact casing.
         Assert-Contains $iss 'Assets\' 'installer Assets directory casing'
         Assert-Absent $iss 'assets\' 'installer lowercase assets path'
@@ -190,6 +241,20 @@ try {
         Assert-Contains $readme 'SmartScreen' 'README SmartScreen limitation'
         Assert-Contains $readme 'BIC_APP_MANIFEST' 'README identity override'
         Assert-Contains $readme '--publisher' 'README release stamping gate'
+        Assert-Contains $readme 'stamp-msix-identity' 'README GUI identity stamping gate'
+        Assert-Contains $readme '-MakeAppxPath' 'README MakeAppx tool override'
+        Assert-Contains $readme '-SignToolPath' 'README SignTool tool override'
+        Assert-Contains $readme 'output\BuiltInCompress.msix' 'README sibling package output'
+
+        # The release override must point at the generated identity resource,
+        # never at the Appx manifest stamped for MakeAppx.
+        $overrideLine = @($readme -split '\r?\n' | Where-Object { $_ -match 'BIC_APP_MANIFEST\s*=' } | Select-Object -First 1) -join ''
+        if ($overrideLine -match 'AppxManifest\.xml') {
+            Add-Failure 'FAIL [README identity override]: BIC_APP_MANIFEST points at the Appx manifest'
+        }
+        if ($overrideLine -notmatch 'identity\\app\.manifest') {
+            Add-Failure 'FAIL [README identity override]: BIC_APP_MANIFEST does not point at the stamped identity resource'
+        }
     }
 } catch {
     Add-Failure "FAIL [exception]: $_"

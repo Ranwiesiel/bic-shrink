@@ -160,3 +160,52 @@ recorded, not re-decided. Nothing here changes a contract.
 - Cold-start A/B: no measured regression; M1 evidence restored.
 - Clean-VM items: **unexecuted**, operator-run.
 - Branch not pushed, no PR opened, nothing merged.
+
+## Final whole-branch review — controller triage and fix rulings (2026-11-26)
+
+**Review authority:** `.superpowers/sdd/2026-11-26-m3b-modern-menu/final-fix-findings.md`
+(base `7415538`). The reviewer's triage outcome was: 3 Important + 7 cheap
+defense-in-depth minors to FIX NOW, 12 items DEFER WITH A RECORDED RULING. A
+single consolidated fix wave (no further subagents) implemented every FIX NOW
+item; no deferred item was changed in code. Nothing here alters a contract.
+
+### FIX NOW — implemented, with cost if wrong
+
+| Finding | Ruling / what changed | Cost if wrong |
+| --- | --- | --- |
+| F1 release identity override embeds wrong manifest type | `xtask stamp-msix-identity` now emits the `<assembly><msix>` Win32 side-by-side resource from `--publisher` (mandatory) plus pinned package/application IDs; `stamp-manifest` still emits the `<Package>` Appx identity for MakeAppx. README release gate points `BIC_APP_MANIFEST` at the generated identity file outside `staging\`; `crates/bic-gui/build.rs` rejects a `<Package>` override; `manifest.test.ps1` asserts both dev and release resources parse as `<assembly><msix>` and match the stamped `Identity`. Dev path (`integrations/windows/app.manifest`) unchanged. | GUI lacks package identity (0x80073D54), or embeds an unloadable manifest; release registration fails on the VM. |
+| F2 MakeAppx output defaults inside its own source directory | `sign.ps1` defaults `-Output` to sibling `..\output\BuiltInCompress.msix`, creates that directory, and hard-rejects any output inside `-SourceDir`. Added an inert `-Preview` that prints exact tool commands; `setup.iss` sources the signed `.msix` from `..\output\`; README dev example uses the sibling output and documents the guard. `package.test.ps1` invokes `-Preview` and asserts both the default pack command and the containment rejection. | A rebuild folds the previous signed `.msix` into the new package; `/nv` disables validation so the defect is silent until registration. |
+| F3 elevated unregistration accepts an arbitrary package name | `unregister-sparse.ps1` defaults `-PackageName` to `BuiltInCompress`, constrains it with `[ValidateSet('BuiltInCompress')]` and a hard guard. `package.test.ps1` asserts the default preview command and rejection of an arbitrary name. | A typo or future caller removes an unrelated user package during elevated uninstall. |
+| F4 duplicate frozen §8.1 JSON literal | `crates/bic-ipc/tests/roundtrip.rs` shares one `SPEC_8_1_REQUEST` constant between the snake_case and legacy-default tests. | The two tests drift apart and stop pinning the same frozen contract literal. |
+| F5 negative server lock count / mixed atomics | `server_lock()` / `server_unlock()` added in `bic-win-shell/src/lib.rs`; `LockServer(false)` saturates at zero, all counter RMWs use `AcqRel` and loads `Acquire`; new test proves unmatched unlocks cannot pin `DllCanUnloadNow` at `S_FALSE`. | An unmatched unlock makes the surrogate never unload; mixed orderings obscure the synchronization contract. |
+| F6 temp dev PFX retained after signing | `sign.ps1` deletes a generated dev PFX in a `finally` block after pack/sign (operator-supplied `-PfxPath` is never deleted); `.cer` cleanup unchanged. | A private key persists in `%TEMP%`. |
+| F7 README omits SDK tool overrides | Dev example now shows `-MakeAppxPath` / `-SignToolPath` with an explicit SDK bin path and documents PATH fallback. | Operators cannot run signing when SDK tools are not on `PATH`. |
+| F8 silent relative GUI path | `module_dir()` emits a diagnostic when the module directory cannot be resolved instead of silently yielding a relative `bic-gui.exe`. | Explorer resolves the GUI against its own working directory; no menu launch with no explanation. |
+| F9 pre-existing bench stub reused | `invoke_bench.rs` verifies a pre-existing `bic-gui.exe` is a byte-exact copy of the harness before reusing it; otherwise it stages the stub (strict assertion). | A real GUI (or foreign binary) is spawned as the "stub", leaving windows/jobs and invalidating the timing contract. |
+| F10 ledger record | This section records all FIX NOW and DEFER rulings with cost-if-wrong and the triage outcome. | Fixes and deferrals not traceable to a decision; future re-deciding of settled items. |
+
+### DEFER WITH A RECORDED RULING — no code change
+
+| Deferred item | Ruling | Cost if wrong |
+| --- | --- | --- |
+| `spec(Root)` invalid sentinels | Root is non-invokable and guarded; making the action/target unrepresentable would change a pinned interface. | A future caller losing the guard could render an invalid request. |
+| Unpaired-surrogate skip / `to_string_lossy()` | UTF-8 JSON cannot encode unpaired surrogates; VM checks use valid Unicode. | One exotic filename omitted from a batch. |
+| Unsupported IID → `CLASS_E_CLASSNOTAVAILABLE` | Explicitly spec-mandated §4.1. | Deviates from usual COM convention; kept as contract guard. |
+| `IEnumExplorerCommand::Next` slot convention | Caller slots arrive empty per COM convention. | A caller reusing non-empty slots would leak a pointer. |
+| Test-only pointer type-punning in `command.rs` | No method invoked; low risk. | Formal unsoundness in a test only. |
+| Dual CLSID constants (xtask vs `verb.rs`) | xtask is std-only; values currently agree. | Future drift. |
+| Over-strict `@` token guard in `stamp_manifest` | A cert Subject with `user@host` would be rejected; low impact, none planned. (The new identity stamping arm does not inherit this limitation.) | A release re-stamp with such a Subject fails misleadingly. |
+| Release publisher not enforced | Cert deferred by R2; warning-only is correct for M3b. | A release build without `--publisher` stamps the dev CN. |
+| `setup.iss` installs both dev- and release-named DLLs | Redundant, harmless; both names are pinned in the manifest token table. | Slightly larger install; no functional change. |
+| A/B raw per-launch tables uncommitted | p50/p95 and trimmed output are committed; raw tables remain in untracked logs. | Deltas not independently recomputable from the doc alone. |
+| `package.test.ps1` secret gate is source-text matching | Strengthened for `$pfxSecret`; it does not prove runtime non-disclosure. | A future logging statement that evades the textual pattern. |
+| `Invoke` p50 10.897 ms vs < 5 ms | Pre-escalated T7-1, owner decision; contract unchanged. | Claiming compliance that was not measured, or silently retargeting the target. |
+
+### Final fix verification
+
+Covering commands and results are recorded in
+`.superpowers/sdd/2026-11-26-m3b-modern-menu/final-fix-report.md`, with raw
+output logs alongside it. Every cargo command uses the pinned toolchain prefix.
+No signed artifact is claimed: `MakeAppx.exe`, `SignTool.exe` and `iscc.exe`
+remain absent on this host (R13), and the dev cert Subject remains `CN=Ronggo`.
+Branch remains unpushed; no PR or merge.

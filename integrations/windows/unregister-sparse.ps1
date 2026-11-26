@@ -3,14 +3,20 @@
 # -PackageName must be BuiltInCompress for this installer; -Preview emits the
 # exact command and performs no removal.
 param(
-    [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
-    [string]$PackageName,
+    [ValidateSet('BuiltInCompress')]
+    [string]$PackageName = 'BuiltInCompress',
 
     [switch]$Preview
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Defense in depth: even if the ValidateSet attribute were removed by a future
+# caller, this script must never remove an unrelated user package.
+if (-not [string]::Equals($PackageName, 'BuiltInCompress', [System.StringComparison]::Ordinal)) {
+    throw "unregister-sparse.ps1: refusing to unregister '$PackageName'; only BuiltInCompress is allowed."
+}
 
 function Quote-Literal {
     param([Parameter(Mandatory = $true)][string]$Value)
