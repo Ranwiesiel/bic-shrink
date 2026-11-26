@@ -45,11 +45,13 @@ pub struct ViewState {
     pub allow_lower: bool,
 }
 
-/// Build the initial view from the invocation form. Only bare-path launches
-/// open Custom mode; `--request` and `--preset` are unattended and never do.
+/// Build the initial view from the invocation form. Bare-path launches and
+/// requests that explicitly opt in (R5 `show_custom_ui`) open Custom mode;
+/// other `--request` and `--preset` launches stay unattended.
 pub fn initial_view(launch: &Launch) -> ViewState {
     ViewState {
-        custom_visible: matches!(launch, Launch::Custom { .. }),
+        custom_visible: matches!(launch, Launch::Custom { .. })
+            || matches!(launch, Launch::Request(r) if r.show_custom_ui),
         ..ViewState::default()
     }
 }
@@ -213,6 +215,7 @@ mod tests {
     use bic_core::exec::{Progress, StageName};
     use bic_core::report::{FileReport, JobReport, Params, Warning};
     use bic_core::{Class, Status, SCHEMA};
+    use bic_ipc::{Action, Origin, PolicyChoice, Request};
     use std::path::PathBuf;
 
     fn file_report(status: Status) -> FileReport {
@@ -435,5 +438,35 @@ mod tests {
         };
         assert!(initial_view(&bare).custom_visible);
         assert!(!initial_view(&preset).custom_visible);
+    }
+
+    /// R5: the Custom verb's request must opt in to the full GUI; without the
+    /// flag a `--request` launch stays unattended (compact progress window).
+    #[test]
+    fn custom_request_opens_full_gui() {
+        let launch = Launch::Request(Request {
+            schema: SCHEMA,
+            action: Action::Custom,
+            target_bytes: 1_048_576,
+            policy: PolicyChoice::Auto,
+            paths: vec![PathBuf::from("doc.pdf")],
+            origin: Origin::WinShell,
+            show_custom_ui: true,
+        });
+        assert!(initial_view(&launch).custom_visible);
+    }
+
+    #[test]
+    fn plain_request_stays_compact() {
+        let launch = Launch::Request(Request {
+            schema: SCHEMA,
+            action: Action::Preset,
+            target_bytes: 512_000,
+            policy: PolicyChoice::Auto,
+            paths: vec![PathBuf::from("doc.pdf")],
+            origin: Origin::WinShell,
+            show_custom_ui: false,
+        });
+        assert!(!initial_view(&launch).custom_visible);
     }
 }
