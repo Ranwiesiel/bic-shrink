@@ -138,6 +138,27 @@ fn start_job(
     }
 }
 
+/// Only bare-path Custom launches and requests that explicitly opt into the
+/// Custom UI wait for the Compress click. Every other launch form starts its
+/// job after the first frame.
+fn is_unattended(launch: &Launch) -> bool {
+    !matches!(launch, Launch::Custom { .. })
+        && !matches!(launch, Launch::Request(request) if request.show_custom_ui)
+}
+
+/// Target shown in the Custom panel. A shell request already carries the
+/// chosen preset size (or the Custom prefill), so it must not be replaced by
+/// the saved config value.
+fn target_for_view(launch: &Launch, config: &Config) -> u64 {
+    match launch {
+        Launch::Custom { target, .. } => target.unwrap_or_else(|| {
+            parse_target(&config.last_custom_target).unwrap_or(job::DEFAULT_TARGET)
+        }),
+        Launch::Request(request) => request.target_bytes,
+        Launch::Preset { target, .. } => *target,
+    }
+}
+
 fn stage_label(stage: StageName) -> &'static str {
     match stage {
         StageName::Analysing => "Analysing",
@@ -214,15 +235,8 @@ fn main() {
     let paths = Rc::new(RefCell::new(launch_paths(&launch)));
 
     let mut view = state::initial_view(&launch);
-    if let Launch::Custom {
-        target,
-        allow_lower,
-        ..
-    } = &launch
-    {
-        view.target_bytes = target.unwrap_or_else(|| {
-            parse_target(&config.borrow().last_custom_target).unwrap_or(job::DEFAULT_TARGET)
-        });
+    view.target_bytes = target_for_view(&launch, &config.borrow());
+    if let Launch::Custom { allow_lower, .. } = &launch {
         view.allow_lower = *allow_lower;
     }
 
@@ -344,7 +358,7 @@ fn main() {
     let frame_config = config.clone();
     let frame_tx = progress_tx.clone();
     let frame_launch = launch.clone();
-    let frame_unattended = !matches!(frame_launch, Launch::Custom { .. });
+    let frame_unattended = is_unattended(&frame_launch);
     Timer::single_shot(Duration::from_millis(1), move || {
         first_frame_trace.checkpoint("frame_present");
         if let Some(app) = timer_app.upgrade() {
@@ -513,4 +527,44 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bic_ipc::{Action, Origin, Request, SCHEMA};
+    use std::path::PathBuf;
+
+    fn custom_request(show_custom_ui: bool) -> Launch {
+        Launch::Request(Request {
+            schema: SCHEMA,
+            action: Action::Custom,
+            target_bytes: 1_048_576,
+            policy: PolicyChoice::Auto,
+            paths: vec![PathBuf::from("a.png")],
+            origin: Origin::WinShell,
+            show_custom_ui,
+        })
+    }
+
+    #[test]
+    fn custom_request_waits_for_compress() {
+        assert!(!is_unattended(&custom_request(true)));
+        assert!(is_unattended(&custom_request(false)));
+        assert!(!is_unattended(&Launch::Custom {
+            paths: vec![PathBuf::from("a.png")],
+            target: None,
+            allow_lower: false,
+        }));
+        assert!(is_unattended(&Launch::Preset {
+            target: 512_000,
+            paths: vec![PathBuf::from("a.png")],
+        }));
+    }
+
+    #[test]
+    fn custom_request_prefills_its_target() {
+        let config = Config::default();
+        assert_eq!(target_for_view(&custom_request(true), &config), 1_048_576);
+    }
 }

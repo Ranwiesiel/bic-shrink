@@ -214,3 +214,8 @@ Branch remains unpushed; no PR or merge.
 
 - **Ruling:** `desktop5:Verb Id` must be alphanumeric-only for the actual MakeAppx 10.0.26100.9457 schema validator; `bicRoot` replaces `bic.root` as the root manifest Id. The `bic.*` strings remain internal verb keys for the in-process children. *Cost if wrong:* `MakeAppx pack /nv` fails with 0x80080204 / `Id violates pattern constraint ([A-Za-z0-9]*)`.
 - Verified with the official `Microsoft.Windows.SDK.BuildTools` 10.0.26100.9457 NuGet package because the Windows SDK web installer stalled during download.
+
+## Custom verb fix (2026-11-26)
+
+- **Root cause:** `main.rs` classified every `Launch::Request` as unattended, so the Custom shell request started the job after the first frame even though `show_custom_ui` made the Custom panel visible. The target field also defaulted to `0` instead of the request's `target_bytes`.
+- **Ruling:** `is_unattended` now exempts `Launch::Request` with `show_custom_ui`, and `target_for_view` pre-fills from the request. *Cost if wrong:* Custom either compresses immediately (no user choice) or shows an invalid `0` target.
