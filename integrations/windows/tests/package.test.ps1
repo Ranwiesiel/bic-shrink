@@ -82,16 +82,30 @@ try {
         Assert-Contains $sign 'SmartScreen' 'sign SmartScreen limitation'
         Assert-Contains $sign 'release certificate' 'sign release certificate gate'
 
-        # No output/error statement may mention the secret value or its env var.
+        # No output/error statement may mention the secret value, its real
+        # variable ($pfxSecret), or its env var ($env:... / BIC_PFX_PASSWORD).
+        $secretPattern = '(?i)\$pfxSecret|\$pfxPassword|\$password|\$env:|BIC_PFX_PASSWORD|PasswordEnvVar'
         $outputLines = @($sign -split '\r?\n' | Where-Object {
-            $_ -match '(?i)\bWrite-Host\b|\bWrite-Output\b|\bWrite-Warning\b|\bWrite-Verbose\b|\bWrite-Error\b|\bthrow\b'
+            $_ -match '(?i)\bWrite-Host\b|\bWrite-Output\b|\bWrite-Warning\b|\bWrite-Verbose\b|\bWrite-Error\b|\bWrite-Information\b|\bthrow\b|\[Console\]::Write'
         })
         foreach ($line in $outputLines) {
-            if ($line -match '(?i)BIC_PFX_PASSWORD|\$pfxPassword|\$password|PasswordEnvVar') {
-                Add-Failure "FAIL [secret logging]: output/error statement mentions the password: <$line>"
+            if ($line -match $secretPattern) {
+                Add-Failure "FAIL [secret logging]: output/error statement mentions the secret: <$line>"
             }
         }
-        Assert-Absent $sign 'Write-Host $password' 'sign password echo'
+        # Second, case-sensitive literal gate for the common echo forms.
+        foreach ($echo in @(
+            'Write-Host $password',
+            'Write-Host $pfxPassword',
+            'Write-Host $pfxSecret',
+            'Write-Output $password',
+            'Write-Output $pfxPassword',
+            'Write-Output $pfxSecret',
+            'Write-Host $env:',
+            'Write-Output $env:'
+        )) {
+            Assert-Absent $sign $echo 'sign secret echo'
+        }
     }
 
     # --- 3. Sparse registration scripts: preview is exact and inert ----------
