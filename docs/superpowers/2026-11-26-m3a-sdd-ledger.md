@@ -80,10 +80,10 @@ Self-consistency rows (one per task):
 - Task 3: implementer DONE_WITH_CONCERNS, commit `6f60f7a`; RED exit 1 (missing script) → GREEN exit 0; 149/149 workspace tests, fmt and wasm exit 0. Concerns are the already-ruled environment/VM items.
 - Task 3: task reviewer dispatched, agent `ses_de87a4e88ffemEp3Lg3fhlT5kd`, diff `38cb098..6f60f7a`.
 - Task 3: review spec ✅, quality Approved. ⚠️ live HKLM branch → VM checklist (R3). ⚠️ encoding/evidence resolved by controller checks: committed blobs carry UTF-8 BOM and no U+FFFD; generated `.reg` has UTF-16LE BOM `FF-FE`, five removal stubs and zero re-additions.
-- Task 3: minor (deferred): `D:\already-uninstalled` lacks a precondition asserting `bic-gui.exe` is absent there.
-- Task 3: minor (deferred): test only inspects `[`-prefixed lines; a stray value line in the `.reg` would pass.
+- Task 3: minor (FIXED in final wave `0d17150`): `D:\already-uninstalled` precondition now asserts `bic-gui.exe` is absent.
+- Task 3: minor (FIXED in final wave `0d17150`): test now allow-lists every non-blank `.reg` line as header or stub.
 - Task 3: minor (deferred): `Cannot find path` message fallback could misclassify an unrelated error as benign; low risk on this path.
-- Task 3: minor (deferred): `-RegFile ''`/`$null` produces an opaque `Set-Content` failure; consistent with `register.ps1`.
+- Task 3: minor (FIXED in final wave `0d17150`): `[ValidateNotNullOrEmpty()]` added to both scripts' `-RegFile`.
 - Task 3: complete (commits `38cb098..6f60f7a`, review clean).
 - Task 4: dispatched implementer, BASE `6f60f7a`, agent `ses_de878c45cffeGn9JvwJrtp1noI`; brief `.superpowers/sdd/2026-11-26-m3a-registry-menu/task-4-brief.md`.
 - Task 4: implementer DONE_WITH_CONCERNS, commit `75ff35c`; offline gate all exit 0 (149 tests, fmt, wasm, both PS tests); bench p50 39.359 / 36.908 ms, p95 44.919 / 40.723 ms; M1 evidence restored and absent from `git status`. Concern: >10% vs M1 baseline in both runs.
@@ -91,7 +91,7 @@ Self-consistency rows (one per task):
 - Task 4: controller follow-up DONE, commit `b1d5614`; cold-start doc corrected to the A/B ruling with historical runs retained; no bench re-run.
 - Task 4: task reviewer dispatched, agent `ses_de872b801ffeWcZiuAGMuG5FEa`, diff `6f60f7a..b1d5614`.
 - Task 4: review spec ✅, quality Approved. ⚠️ gate exit codes/149-test count resolved from `task-4-report.md` evidence. ⚠️ 18 VM runtime steps remain operator-only handoff. ⚠️ M1-doc restoration/branch state confirmed by controller `git status` (clean apart from this ledger).
-- Task 4: minor (deferred): `docs/superpowers/2026-11-26-m3a-cold-start-check.md:51` p95 delta row divides by the p50 M1 baseline (29.534 ms) instead of M1 p95 (33.949 ms); correct values 10.970 ms (+32.31%) and 6.774 ms (+19.95%). Section is marked superseded; final review to triage.
+- Task 4: minor (FIXED in final wave `0d17150`): p95 delta row now uses M1 p95 33.949 ms — +10.970 ms (+32.31%) and +6.774 ms (+19.95%).
 - Task 4: minor (deferred): reported `rayon`/`thiserror` warnings, LF→CRLF Git warnings, and a PowerShell `&&` commit-command retry are pre-existing/environment noise; all commands exited 0.
 - Task 4: complete (commits `6f60f7a..b1d5614`, review clean). All 4 plan tasks complete.
 - Final whole-branch review dispatched, agent `ses_de870da60ffeQq2L8VejU20fB4`, diff `b7b0b38..b1d5614` (7 commits).
