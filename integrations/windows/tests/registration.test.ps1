@@ -130,6 +130,10 @@ try {
     # The install directory deliberately has no bic-gui.exe (already uninstalled).
     $unregisterScript = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..\unregister.ps1'))
     $uninstalledInstall = 'D:\already-uninstalled'
+    $uninstalledExe = Join-Path $uninstalledInstall 'bic-gui.exe'
+    if (Test-Path -LiteralPath $uninstalledExe -PathType Leaf) {
+        $script:failures.Add("FAIL [unreg precondition]: '$uninstalledExe' exists; this path must be already uninstalled")
+    }
     $unregRegFile = Join-Path ([System.IO.Path]::GetTempPath()) ('bic-unregistration-{0}.reg' -f [guid]::NewGuid().ToString('N'))
 
     $global:LASTEXITCODE = 0
@@ -171,6 +175,16 @@ try {
     foreach ($line in $unregLines) {
         if ($line.StartsWith('[HKEY', [System.StringComparison]::Ordinal)) {
             $script:failures.Add("FAIL [unreg re-addition]: line begins with [HKEY <$line>")
+        }
+    }
+
+    # Every non-blank line must be the header or one of the five stubs, so a
+    # stray value line cannot pass the header/key-only assertions above.
+    $allowedUnregLines = @('Windows Registry Editor Version 5.00') + $removalStubs
+    foreach ($line in $unregLines) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($allowedUnregLines -cnotcontains $line) {
+            $script:failures.Add("FAIL [unreg stray line]: unexpected non-blank line <$line>")
         }
     }
 

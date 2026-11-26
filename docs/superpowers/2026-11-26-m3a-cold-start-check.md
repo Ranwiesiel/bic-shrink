@@ -48,7 +48,7 @@ elevation).
 | Target p50 | 150 ms | 150 ms | 150 ms |
 | Delta (p50 - target) | -120.466 ms | -110.641 ms | -113.092 ms |
 | p50 delta vs M1 | — | +9.825 ms (**+33.27%**) | +7.374 ms (**+24.97%**) |
-| p95 delta vs M1 | — | +15.385 ms (+52.09%) | +11.189 ms (+37.89%) |
+| p95 delta vs M1 | — | +10.970 ms (+32.31%) | +6.774 ms (+19.95%) |
 
 Historical analysis (superseded by the same-session A/B below): 10%-above-baseline
 ceiling `29.534 × 1.10 = 32.4874 ms`. Both M3a p50 values exceeded it (39.359 ms
