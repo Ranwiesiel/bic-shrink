@@ -530,6 +530,7 @@ dependencies = [
  "bic-ipc",
  "serde_json",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
