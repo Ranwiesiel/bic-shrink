@@ -5,6 +5,7 @@ param(
     [string]$InstallDir,
 
     # When supplied, emit a UTF-16LE .reg file and touch no registry at all.
+    [ValidateNotNullOrEmpty()]
     [string]$RegFile
 )
 

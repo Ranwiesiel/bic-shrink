@@ -17,6 +17,10 @@ Files:
 | `tests/registration.test.ps1` | offline structural assertions (`-RegFile` only) |
 | `tests/icon.test.ps1` | verifies resource 101 resolves from the built exe |
 
+The committed `assets/bic.ico` must keep the 32×32 image as directory entry 0:
+`[System.Drawing.Icon]::new()` selects the first entry and `icon.test.ps1`
+asserts width 32, so any regeneration must preserve that order.
+
 Both scripts target **Windows PowerShell 5.1** (`powershell.exe`). They use no
 modules and no external dependencies.
 
