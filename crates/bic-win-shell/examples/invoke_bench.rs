@@ -132,7 +132,18 @@ fn stage_gui_stub() -> PathBuf {
     let current = std::env::current_exe().expect("current exe");
     let dir = current.parent().expect("exe parent directory");
     let target = dir.join("bic-gui.exe");
-    if !target.is_file() {
+    if target.is_file() {
+        // Never reuse an unrelated pre-existing `bic-gui.exe`: it may be the
+        // real GUI, which would leave windows and engine jobs behind because it
+        // does not honour CHILD_ENV. The expected stub is a byte-exact copy of
+        // this harness. Fail loudly rather than measuring a different binary.
+        let expected = fs::read(&current).expect("read harness binary for stub verification");
+        let actual = fs::read(&target).expect("read pre-existing bic-gui.exe");
+        assert_eq!(
+            actual, expected,
+            "pre-existing bic-gui.exe is not the expected self-stub; refusing to reuse it"
+        );
+    } else {
         fs::copy(&current, &target).expect("stage self-exiting GUI stub");
     }
     target

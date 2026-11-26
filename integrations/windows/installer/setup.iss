@@ -6,6 +6,9 @@
 #define AppId "BuiltInCompress"
 #define AppVersion "0.1.0"
 #define Staging "..\staging"
+; sign.ps1 writes the signed package to a sibling of staging so MakeAppx cannot
+; pack a previous run's .msix into the next one.
+#define PackageDir "..\output"
 
 [Setup]
 AppName={#AppName}
@@ -27,7 +30,7 @@ UninstallDisplayName={#AppName} (sparse package)
 Source: {#Staging}\bic-gui.exe; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\bic_win_shell.dll; DestDir: {app}; DestName: bic-win-shell-0.1.0-dev1.dll; Flags: ignoreversion
 Source: {#Staging}\bic_win_shell.dll; DestDir: {app}; DestName: bic-win-shell.dll; Flags: ignoreversion
-Source: {#Staging}\BuiltInCompress.msix; DestDir: {app}; Flags: ignoreversion
+Source: {#PackageDir}\BuiltInCompress.msix; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\AppxManifest.xml; DestDir: {app}; Flags: ignoreversion
 ; Preserve the manifest's Assets\ directory casing exactly (sparse package logo).
 Source: {#Staging}\Assets\storelogo.png; DestDir: {app}\Assets; Flags: ignoreversion

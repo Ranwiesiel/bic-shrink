@@ -10,7 +10,7 @@ use windows::Win32::UI::Shell::IExplorerCommand;
 
 use crate::command::ExplorerCommand;
 use crate::verb::{VerbKey, DEV_CLSID, RELEASE_CLSID};
-use crate::{object_created, object_destroyed, SERVER_LOCKS};
+use crate::{object_created, object_destroyed, server_lock, server_unlock, SERVER_LOCKS};
 
 /// Standard DLL export: hands out a class factory for the stamped CLSID only.
 #[no_mangle]
@@ -99,9 +99,9 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 
     fn LockServer(&self, flock: BOOL) -> windows::core::Result<()> {
         if flock.as_bool() {
-            SERVER_LOCKS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            server_lock();
         } else {
-            SERVER_LOCKS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            server_unlock();
         }
         Ok(())
     }
@@ -167,6 +167,29 @@ mod tests {
         drop(factory);
         assert_eq!(DllCanUnloadNow(), S_FALSE);
 
+        let factory = unsafe { factory_for(&DEV_CLSID) };
+        unsafe { factory.LockServer(false).unwrap() };
+        drop(factory);
+        assert_eq!(DllCanUnloadNow(), S_OK);
+    }
+
+    #[test]
+    fn unmatched_unlock_does_not_pin_server_locked() {
+        let _guard = test_serial();
+        assert_eq!(DllCanUnloadNow(), S_OK);
+
+        // Two unmatched unlock attempts must clamp at zero, not wrap negative.
+        let factory = unsafe { factory_for(&DEV_CLSID) };
+        unsafe { factory.LockServer(false).unwrap() };
+        unsafe { factory.LockServer(false).unwrap() };
+        drop(factory);
+        assert_eq!(DllCanUnloadNow(), S_OK);
+
+        // A real lock after the unmatched unlocks is still tracked correctly.
+        let factory = unsafe { factory_for(&DEV_CLSID) };
+        unsafe { factory.LockServer(true).unwrap() };
+        drop(factory);
+        assert_eq!(DllCanUnloadNow(), S_FALSE);
         let factory = unsafe { factory_for(&DEV_CLSID) };
         unsafe { factory.LockServer(false).unwrap() };
         drop(factory);

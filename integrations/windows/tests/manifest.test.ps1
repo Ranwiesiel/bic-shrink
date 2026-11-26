@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..\..\..'))
 $manifestPath = Join-Path ([System.IO.Path]::GetTempPath()) ('bic-stamped-manifest-{0}.xml' -f [guid]::NewGuid().ToString('N'))
+$releaseAppxPath = Join-Path ([System.IO.Path]::GetTempPath()) ('bic-release-appx-{0}.xml' -f [guid]::NewGuid().ToString('N'))
+$releaseIdentityPath = Join-Path ([System.IO.Path]::GetTempPath()) ('bic-release-identity-{0}.manifest' -f [guid]::NewGuid().ToString('N'))
 
 $failures = New-Object 'System.Collections.Generic.List[string]'
 
@@ -44,6 +46,44 @@ function sparse_capabilities_present {
     }
 }
 
+function Register-Namespaces {
+    param([System.Xml.XmlDocument]$Doc)
+    $ns = New-Object System.Xml.XmlNamespaceManager($Doc.NameTable)
+    $ns.AddNamespace('asm', 'urn:schemas-microsoft-com:asm.v1')
+    $ns.AddNamespace('msix', 'urn:schemas-microsoft-com:msix.v1')
+    $ns.AddNamespace('ns', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10')
+    $ns.AddNamespace('uap', 'http://schemas.microsoft.com/appx/manifest/uap/windows10')
+    $ns.AddNamespace('uap10', 'http://schemas.microsoft.com/appx/manifest/uap/windows10/10')
+    $ns.AddNamespace('rescap', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities')
+    $ns.AddNamespace('com', 'http://schemas.microsoft.com/appx/manifest/com/windows10')
+    $ns.AddNamespace('desktop4', 'http://schemas.microsoft.com/appx/manifest/desktop/windows10/4')
+    $ns.AddNamespace('desktop5', 'http://schemas.microsoft.com/appx/manifest/desktop/windows10/5')
+    # XmlNamespaceManager implements IEnumerable; returning it normally makes
+    # PowerShell enumerate its prefixes into an Object[].
+    Write-Output -NoEnumerate $ns
+}
+
+function Assert-IdentityResource {
+    # The GUI embeds a Win32 side-by-side <assembly><msix> resource, NOT the
+    # <Package> Appx manifest. Assert the exact shape and all three IDs.
+    param([System.Xml.XmlDocument]$Doc, [string]$Label, [string]$Publisher, [string]$PackageName, [string]$ApplicationId)
+    $root = $Doc.DocumentElement
+    if ($null -eq $root -or $root.LocalName -cne 'assembly' -or $root.NamespaceURI -cne 'urn:schemas-microsoft-com:asm.v1') {
+        Add-Failure "FAIL [$Label root]: expected <assembly> in asm.v1, got <$($root.LocalName)> in '$($root.NamespaceURI)'"
+        return
+    }
+    Check-Text "$Label manifestVersion" $root.GetAttribute('manifestVersion') '1.0'
+    $ns = Register-Namespaces $Doc
+    $msix = $Doc.SelectSingleNode('/asm:assembly/msix:msix', $ns)
+    if ($null -eq $msix) {
+        Add-Failure "FAIL [$Label msix]: direct <msix> child of <assembly> not found"
+        return
+    }
+    Check-Text "$Label publisher" $msix.GetAttribute('publisher') $Publisher
+    Check-Text "$Label packageName" $msix.GetAttribute('packageName') $PackageName
+    Check-Text "$Label applicationId" $msix.GetAttribute('applicationId') $ApplicationId
+}
+
 function msix_metadata_matches_identity {
     param([System.Xml.XmlDocument]$IdentityDoc, [System.Xml.XmlNamespaceManager]$IdentityNs, [string]$AppManifestPath)
     if (-not (Test-Path -LiteralPath $AppManifestPath -PathType Leaf)) {
@@ -57,19 +97,10 @@ function msix_metadata_matches_identity {
         Add-Failure "FAIL [msix_metadata_matches_identity]: cannot parse app.manifest: $_"
         return
     }
-    $appNs = New-Object System.Xml.XmlNamespaceManager($appDoc.NameTable)
-    $appNs.AddNamespace('msix', 'urn:schemas-microsoft-com:msix.v1')
-    $msix = $appDoc.SelectSingleNode('//msix:msix', $appNs)
-    if ($null -eq $msix) {
-        Add-Failure 'FAIL [msix_metadata_matches_identity]: <msix> element not found in app.manifest'
-        return
-    }
     $publisher = Get-Attr $IdentityDoc $IdentityNs '/ns:Package/ns:Identity' 'Publisher'
     $packageName = Get-Attr $IdentityDoc $IdentityNs '/ns:Package/ns:Identity' 'Name'
     $applicationId = Get-Attr $IdentityDoc $IdentityNs '/ns:Package/ns:Applications/ns:Application' 'Id'
-    Check-Text 'msix publisher' $msix.GetAttribute('publisher') $publisher
-    Check-Text 'msix packageName' $msix.GetAttribute('packageName') $packageName
-    Check-Text 'msix applicationId' $msix.GetAttribute('applicationId') $applicationId
+    Assert-IdentityResource $appDoc 'dev identity resource' $publisher $packageName $applicationId
 }
 
 try {
@@ -98,14 +129,8 @@ try {
 
     $doc = New-Object System.Xml.XmlDocument
     $doc.LoadXml($raw)
-    $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
-    $ns.AddNamespace('ns', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10')
-    $ns.AddNamespace('uap', 'http://schemas.microsoft.com/appx/manifest/uap/windows10')
-    $ns.AddNamespace('uap10', 'http://schemas.microsoft.com/appx/manifest/uap/windows10/10')
-    $ns.AddNamespace('rescap', 'http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities')
-    $ns.AddNamespace('com', 'http://schemas.microsoft.com/appx/manifest/com/windows10')
-    $ns.AddNamespace('desktop4', 'http://schemas.microsoft.com/appx/manifest/desktop/windows10/4')
-    $ns.AddNamespace('desktop5', 'http://schemas.microsoft.com/appx/manifest/desktop/windows10/5')
+    $ns = Register-Namespaces $doc
+    Check-Text 'stamped Appx root' $doc.DocumentElement.LocalName 'Package'
 
     Check-Text 'Identity/@Name' (Get-Attr $doc $ns '/ns:Package/ns:Identity' 'Name') 'BuiltInCompress'
     Check-Text 'Identity/@Publisher' (Get-Attr $doc $ns '/ns:Package/ns:Identity' 'Publisher') 'CN=Ronggo'
@@ -132,12 +157,57 @@ try {
 
     $appManifest = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..\app.manifest'))
     msix_metadata_matches_identity $doc $ns $appManifest
+
+    # Release gate: stamp BOTH manifests from the same publisher and assert the
+    # GUI resource is <assembly><msix> whose IDs match the Appx <Package>.
+    $releasePublisher = 'CN=Release Test Publisher'
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $releaseAppxOut = (& cargo xtask stamp-manifest --mode release --out $releaseAppxPath --publisher $releasePublisher 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        Add-Failure "FAIL [release stamp-manifest exit code]: $LASTEXITCODE`n$releaseAppxOut"
+    }
+    $releaseIdentityOut = (& cargo xtask stamp-msix-identity --publisher $releasePublisher --out $releaseIdentityPath 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        Add-Failure "FAIL [release stamp-msix-identity exit code]: $LASTEXITCODE`n$releaseIdentityOut"
+    }
+    $ErrorActionPreference = $previousEap
+
+    if (-not (Test-Path -LiteralPath $releaseAppxPath -PathType Leaf)) {
+        Add-Failure 'FAIL [release stamp-manifest]: no Appx manifest was written'
+    } elseif (-not (Test-Path -LiteralPath $releaseIdentityPath -PathType Leaf)) {
+        Add-Failure 'FAIL [release stamp-msix-identity]: no identity resource was written'
+    } else {
+        $releaseIdentityRaw = [System.IO.File]::ReadAllText($releaseIdentityPath)
+        if ($releaseIdentityRaw.Contains('@IDENTITY_')) {
+            Add-Failure 'FAIL [release identity resource]: unsubstituted identity token'
+        }
+        $releaseDoc = New-Object System.Xml.XmlDocument
+        $releaseDoc.LoadXml([System.IO.File]::ReadAllText($releaseAppxPath))
+        $releaseNs = Register-Namespaces $releaseDoc
+        $releaseIdentityDoc = New-Object System.Xml.XmlDocument
+        $releaseIdentityDoc.LoadXml($releaseIdentityRaw)
+        Check-Text 'release Appx root' $releaseDoc.DocumentElement.LocalName 'Package'
+        Check-Text 'release Identity/@Publisher' (Get-Attr $releaseDoc $releaseNs '/ns:Package/ns:Identity' 'Publisher') $releasePublisher
+        Assert-IdentityResource $releaseIdentityDoc 'release identity resource' `
+            (Get-Attr $releaseDoc $releaseNs '/ns:Package/ns:Identity' 'Publisher') `
+            (Get-Attr $releaseDoc $releaseNs '/ns:Package/ns:Identity' 'Name') `
+            (Get-Attr $releaseDoc $releaseNs '/ns:Package/ns:Applications/ns:Application' 'Id')
+    }
+
+    # The GUI build refuses a <Package> override before embedding it.
+    $buildRs = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'crates\bic-gui\build.rs'))
+    if ($buildRs.IndexOf('validate_identity_manifest', [System.StringComparison]::Ordinal) -lt 0) {
+        Add-Failure 'FAIL [build.rs]: no guard against embedding an Appx manifest'
+    }
 } catch {
     Add-Failure "FAIL [exception]: $_"
 } finally {
     Pop-Location
-    if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
-        Remove-Item -LiteralPath $manifestPath -Force
+    foreach ($tempPath in @($manifestPath, $releaseAppxPath, $releaseIdentityPath)) {
+        if (Test-Path -LiteralPath $tempPath -PathType Leaf) {
+            Remove-Item -LiteralPath $tempPath -Force
+        }
     }
 }
 
@@ -145,5 +215,5 @@ if ($failures.Count -gt 0) {
     foreach ($failure in $failures) { Write-Host $failure }
     exit 1
 }
-Write-Host 'PASS: stamped sparse manifest and app.manifest identity match the specification'
+Write-Host 'PASS: dev and release Appx identities match their <assembly><msix> GUI identity resources'
 exit 0

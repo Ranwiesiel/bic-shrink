@@ -25,12 +25,34 @@ pub(crate) static LIVE_OBJECTS: AtomicIsize = AtomicIsize::new(0);
 /// Server lock count adjusted through `IClassFactory::LockServer`.
 pub(crate) static SERVER_LOCKS: AtomicIsize = AtomicIsize::new(0);
 
+/// All counter read-modify-writes use `AcqRel`; loads use `Acquire`. Mixing
+/// `Release` into the paired decrement/add paths gave no ordering benefit and
+/// made the synchronization story harder to audit.
 pub(crate) fn object_created() {
-    LIVE_OBJECTS.fetch_add(1, Ordering::Release);
+    LIVE_OBJECTS.fetch_add(1, Ordering::AcqRel);
 }
 
 pub(crate) fn object_destroyed() {
-    LIVE_OBJECTS.fetch_sub(1, Ordering::Release);
+    LIVE_OBJECTS.fetch_sub(1, Ordering::AcqRel);
+}
+
+pub(crate) fn server_lock() {
+    SERVER_LOCKS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// Saturating decrement: an unmatched `LockServer(false)` must never drive the
+/// count negative and pin `DllCanUnloadNow` at `S_FALSE` forever.
+pub(crate) fn server_unlock() {
+    let mut current = SERVER_LOCKS.load(Ordering::Acquire);
+    loop {
+        // Explicit clamp at zero: an unmatched unlock must not wrap negative.
+        let next = if current > 0 { current - 1 } else { 0 };
+        match SERVER_LOCKS.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => return,
+            Err(observed) => current = observed,
+        }
+    }
 }
 
 /// Directory containing this DLL, used for the GUI executable and icon resource.
@@ -63,6 +85,12 @@ pub(crate) fn module_dir() -> PathBuf {
             }
         }
     }
+    // A relative `bic-gui.exe` would be resolved against the caller's working
+    // directory (Explorer's, in the sparse-package case). Diagnose it instead
+    // of silently launching the wrong binary or nothing at all.
+    eprintln!(
+        "bic-win-shell: cannot resolve the module directory; the GUI path will be relative to the caller's working directory"
+    );
     PathBuf::new()
 }
 

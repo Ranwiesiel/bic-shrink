@@ -69,6 +69,7 @@ fn embed_windows_identity() {
             manifest.display()
         );
     }
+    validate_identity_manifest(&manifest);
 
     let windres = find_windres();
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is not set"));
@@ -124,6 +125,25 @@ fn embed_windows_identity() {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     println!("cargo:rerun-if-env-changed=BIC_APP_MANIFEST");
+}
+
+/// `BIC_APP_MANIFEST` must be a Win32 side-by-side `<assembly><msix>` resource,
+/// not the `<Package>` Appx manifest stamped by `stamp-manifest`. Embedding the
+/// latter would leave the GUI without package identity (0x80073D54) or produce
+/// an unloadable resource. The release gate generates a valid override with
+/// `cargo xtask stamp-msix-identity`; this guard fails the build early on a
+/// wrong-type override instead of silently shipping a broken exe.
+fn validate_identity_manifest(manifest: &PathBuf) {
+    let text = std::fs::read_to_string(manifest)
+        .unwrap_or_else(|e| panic!("cannot read identity manifest {}: {e}", manifest.display()));
+    if !text.contains("<assembly") || !text.contains("<msix") {
+        panic!(
+            "identity manifest {} is not a Win32 side-by-side <assembly><msix> manifest; \
+             use `cargo xtask stamp-msix-identity` to generate the GUI identity resource \
+             (the <Package> AppxManifest.xml from `stamp-manifest` is for MakeAppx, not for embedding)",
+            manifest.display()
+        );
+    }
 }
 
 /// Locate windres in the documented search order, reporting every attempt on failure.
