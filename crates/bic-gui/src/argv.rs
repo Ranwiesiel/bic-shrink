@@ -105,6 +105,7 @@ mod tests {
             policy: PolicyChoice::Auto,
             paths,
             origin: Origin::Direct,
+            show_custom_ui: false,
         }
     }
 

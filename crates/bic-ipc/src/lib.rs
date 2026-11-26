@@ -15,6 +15,10 @@ pub struct Request {
     pub policy: PolicyChoice,
     pub paths: Vec<PathBuf>,
     pub origin: Origin,
+    /// R5: additive, optional opt-in for the full GUI. Old callers omit it and
+    /// keep their unattended behaviour; `SCHEMA` stays 1.
+    #[serde(default)]
+    pub show_custom_ui: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
