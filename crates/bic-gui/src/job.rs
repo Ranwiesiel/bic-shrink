@@ -221,6 +221,7 @@ mod tests {
             policy: PolicyChoice::Auto,
             paths: vec![PathBuf::from("a.pdf"), PathBuf::from("b.pdf")],
             origin: Origin::Direct,
+            show_custom_ui: false,
         };
         let launch = Launch::Request(request);
         let config = Config::default();
