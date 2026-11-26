@@ -1,7 +1,7 @@
 use windows::core::GUID;
 
 /// Internal verb keys. The same values are the manifest `Verb Id` strings
-/// (`bic.root`, `bic.to500kb`, `bic.to1mb`, `bic.to2mb`, `bic.custom`).
+/// (`bicRoot`, `bic.to500kb`, `bic.to1mb`, `bic.to2mb`, `bic.custom`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerbKey {
     Root,

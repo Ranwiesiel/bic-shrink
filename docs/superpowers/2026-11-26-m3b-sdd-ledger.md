@@ -42,7 +42,7 @@ recorded, not re-decided. Nothing here changes a contract.
 | R6 | Design sections 1 and 2 approved by the operator before writing this spec. | — |
 | R7 | **Thin shim approach:** Rust `windows-rs` `#[implement(IExplorerCommand)]`, one parameterized command class, children from `EnumSubCommands`. Rejected: C++/WinRT (new toolchain, breaks Rust-only seam) and full MSIX-only (contradicts binding §9.3). | A C++ toolchain or a spec deviation would be introduced. |
 | R8 | **Verified manifest shape** (MS Learn; real-world VS Code / PowerToys / Zed / WinMerge / Sandboxie manifests): `desktop4:Extension Category="windows.fileExplorerContextMenus"` → `desktop4:FileExplorerContextMenus` → `desktop5:ItemType Type="*"` → `desktop5:Verb Id Clsid`. `desktop5:Extension` does not exist in the current schema; the brief's wording is interpreted as the `desktop4` extension with `desktop5` item/verb elements. | An invalid namespace breaks package registration; recorded here rather than silently guessed. |
-| R9 | **`IExplorerCommand::GetCanonicalName` returns a GUID**, not a string (MS Learn; windows-rs `Result<GUID>`). `bic.root`, `bic.to500kb`, `bic.to1mb`, `bic.to2mb`, `bic.custom` are the manifest `Verb Id` and internal verb keys; the COM method returns a stable GUID and is not the carrier of those strings. | Confusing the two makes `EnumSubCommands` children unreachable or unverifiable. |
+| R9 | **`IExplorerCommand::GetCanonicalName` returns a GUID**, not a string (MS Learn; windows-rs `Result<GUID>`). `bicRoot`, `bic.to500kb`, `bic.to1mb`, `bic.to2mb`, `bic.custom` are the manifest `Verb Id` and internal verb keys; the COM method returns a stable GUID and is not the carrier of those strings. | Confusing the two makes `EnumSubCommands` children unreachable or unverifiable. |
 | R10 | Verification split: offline structural/export/JSON/timing/A/B here; runtime registration and menu checks only on a clean Win11 VM. No live HKCR/HKLM or elevated registration on the operator's host. | Claiming unverified runtime success, or mutating the operator's machine. |
 | R11 | Work happens on `feat/m3b-modern-menu` in an isolated worktree; SDD ledger preserved under `docs/superpowers/`. Branch is never pushed, PR'd or merged without the operator's instruction. | Integration without operator consent. |
 | R12 | PowerShell 5.1 only (`powershell.exe`; no `pwsh`); generated `.reg` files stay UTF-16LE from M3a. Every cargo command carries `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu';`. | Script or toolchain incompatibility on this host. |
@@ -209,3 +209,8 @@ output logs alongside it. Every cargo command uses the pinned toolchain prefix.
 No signed artifact is claimed: `MakeAppx.exe`, `SignTool.exe` and `iscc.exe`
 remain absent on this host (R13), and the dev cert Subject remains `CN=Ronggo`.
 Branch remains unpushed; no PR or merge.
+
+## Build-host finding (2026-11-26)
+
+- **Ruling:** `desktop5:Verb Id` must be alphanumeric-only for the actual MakeAppx 10.0.26100.9457 schema validator; `bicRoot` replaces `bic.root` as the root manifest Id. The `bic.*` strings remain internal verb keys for the in-process children. *Cost if wrong:* `MakeAppx pack /nv` fails with 0x80080204 / `Id violates pattern constraint ([A-Za-z0-9]*)`.
+- Verified with the official `Microsoft.Windows.SDK.BuildTools` 10.0.26100.9457 NuGet package because the Windows SDK web installer stalled during download.

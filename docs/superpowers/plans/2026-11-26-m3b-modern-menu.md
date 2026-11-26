@@ -15,7 +15,7 @@
 - Every cargo command starts with `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu';`.
 - `bic-win-shell` runtime dependencies are `windows` only: no `bic-core`, no `bic-ipc`, no `serde`, no compression code, no config reads. A `[dev-dependencies]` entry on `bic-ipc` for the JSON round-trip test is test-only and must not appear in the cdylib's runtime deps.
 - `SCHEMA` stays 1; exit codes 0/1/2/3/4, output naming, and the `bic_ipc` wire contract are unchanged except the additive `show_custom_ui` field.
-- Menu label is exactly `Built-in Compress`; verb keys are `bic.root`, `bic.to500kb`, `bic.to1mb`, `bic.to2mb`, `bic.custom`, in that order.
+- Menu label is exactly `Built-in Compress`; verb keys are `bicRoot`, `bic.to500kb`, `bic.to1mb`, `bic.to2mb`, `bic.custom`, in that order.
 - Targets: 512000 / 1048576 / 2097152 bytes; Custom prefills 1048576 and sets `show_custom_ui: true`.
 - `origin` is exactly `win-shell`; GUI is launched as `bic-gui.exe --request <path>` only.
 - `Invoke` returns in < 5 ms; `GetState` performs zero I/O.
@@ -204,7 +204,7 @@ git commit -m "feat(m3b): collect paths and launch GUI through request JSON"
 
 - [ ] **Step 1: Write the failing tests**
 
-`xtask` unit test `stamped_manifest_has_no_tokens`: stamp the template with dev values into a temp path, assert no `@...@` remains and that CLSID, DLL name, publisher, and `Verb Id="bic.root"` match the spec table exactly. PS test `manifest.test.ps1`: run `cargo xtask stamp-manifest --mode dev` through the pinned-prefix command, then assert `uap10:AllowExternalContent=true`, both `rescap` capabilities (`sparse_capabilities_present`), `TrustLevel=mediumIL`, `RuntimeBehavior=win32App`, `AppListEntry=none`, `desktop4:Extension` → `desktop4:FileExplorerContextMenus` → `desktop5:ItemType Type="*"` → `desktop5:Verb Clsid`, and `com:SurrogateServer` → `com:Class` with `ThreadingModel="STA"`. Add `msix_metadata_matches_identity`: parse `app.manifest` and assert `publisher`, `packageName`, `applicationId` equal the stamped identity values. PS test `exports.test.ps1`: parse the release DLL's PE export directory and require `DllGetClassObject` and `DllCanUnloadNow` (no `dumpbin` dependency). Run both PS tests before implementation and confirm failure.
+`xtask` unit test `stamped_manifest_has_no_tokens`: stamp the template with dev values into a temp path, assert no `@...@` remains and that CLSID, DLL name, publisher, and `Verb Id="bicRoot"` match the spec table exactly. PS test `manifest.test.ps1`: run `cargo xtask stamp-manifest --mode dev` through the pinned-prefix command, then assert `uap10:AllowExternalContent=true`, both `rescap` capabilities (`sparse_capabilities_present`), `TrustLevel=mediumIL`, `RuntimeBehavior=win32App`, `AppListEntry=none`, `desktop4:Extension` → `desktop4:FileExplorerContextMenus` → `desktop5:ItemType Type="*"` → `desktop5:Verb Clsid`, and `com:SurrogateServer` → `com:Class` with `ThreadingModel="STA"`. Add `msix_metadata_matches_identity`: parse `app.manifest` and assert `publisher`, `packageName`, `applicationId` equal the stamped identity values. PS test `exports.test.ps1`: parse the release DLL's PE export directory and require `DllGetClassObject` and `DllCanUnloadNow` (no `dumpbin` dependency). Run both PS tests before implementation and confirm failure.
 
 - [ ] **Step 2: Run the tests to verify they fail**
 

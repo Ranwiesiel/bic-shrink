@@ -147,7 +147,7 @@ try {
     Check-Text 'VisualElements/@AppListEntry' (Get-Attr $doc $ns '/ns:Package/ns:Applications/ns:Application/uap:VisualElements' 'AppListEntry') 'none'
 
     # Verified namespace shape (R8): desktop4 extension, desktop5 item/verb.
-    $menuXPath = "/ns:Package/ns:Applications/ns:Application/ns:Extensions/desktop4:Extension[@Category='windows.fileExplorerContextMenus']/desktop4:FileExplorerContextMenus/desktop5:ItemType[@Type='*']/desktop5:Verb[@Id='bic.root']"
+    $menuXPath = "/ns:Package/ns:Applications/ns:Application/ns:Extensions/desktop4:Extension[@Category='windows.fileExplorerContextMenus']/desktop4:FileExplorerContextMenus/desktop5:ItemType[@Type='*']/desktop5:Verb[@Id='bicRoot']"
     Check-Text 'desktop5:Verb/@Clsid' (Get-Attr $doc $ns $menuXPath 'Clsid') 'd6f197f4-302b-4bda-9c9b-bd6300c919d3'
 
     $comXPath = "/ns:Package/ns:Applications/ns:Application/ns:Extensions/com:Extension[@Category='windows.comServer']/com:ComServer/com:SurrogateServer/com:Class"

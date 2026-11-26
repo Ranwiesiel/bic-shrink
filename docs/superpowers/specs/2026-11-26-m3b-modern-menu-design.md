@@ -50,7 +50,7 @@ Every ruling carries what it costs if wrong.
 | R6 | Design sections 1 and 2 approved by the operator before writing this spec. | — |
 | R7 | **Thin shim approach:** Rust `windows-rs` `#[implement(IExplorerCommand)]`, one parameterized command class, children from `EnumSubCommands`. Rejected: C++/WinRT (new toolchain, breaks Rust-only seam) and full MSIX-only (contradicts binding §9.3). | A C++ toolchain or a spec deviation would be introduced. |
 | R8 | **Verified manifest shape** (MS Learn, current pages; real-world VS Code / PowerToys / Zed / WinMerge / Sandboxie manifests): `desktop4:Extension Category="windows.fileExplorerContextMenus"` → `desktop4:FileExplorerContextMenus` → `desktop5:ItemType Type="*"` → `desktop5:Verb Id Clsid`. `desktop5:Extension` does not exist in the current schema; the brief's wording is interpreted as the `desktop4` extension with `desktop5` item/verb elements. | An invalid namespace breaks package registration; recorded here rather than silently guessed. |
-| R9 | **`IExplorerCommand::GetCanonicalName` returns a GUID**, not a string (MS Learn API reference; windows-rs `Result<GUID>`). Therefore `bic.root`, `bic.to500kb`, `bic.to1mb`, `bic.to2mb`, `bic.custom` are the manifest `Verb Id` and internal verb keys; the COM method returns a stable GUID and is not the carrier of those strings. | Confusing the two makes `EnumSubCommands` children unreachable or unverifiable. |
+| R9 | **`IExplorerCommand::GetCanonicalName` returns a GUID**, not a string (MS Learn API reference; windows-rs `Result<GUID>`). Therefore `bicRoot`, `bic.to500kb`, `bic.to1mb`, `bic.to2mb`, `bic.custom` are the manifest `Verb Id` and internal verb keys; the COM method returns a stable GUID and is not the carrier of those strings. | Confusing the two makes `EnumSubCommands` children unreachable or unverifiable. |
 | R10 | Verification split: offline structural/export/JSON/timing/A/B here; runtime registration and menu checks only on a clean Win11 VM. No live HKCR/HKLM or elevated registration on the operator's host. | Claiming unverified runtime success, or mutating the operator's machine. |
 | R11 | Work happens on `feat/m3b-modern-menu` in an isolated worktree; SDD ledger preserved under `docs/superpowers/`. Branch is never pushed, PR'd or merged without the operator's instruction. | Integration without operator consent. |
 | R12 | PowerShell 5.1 only (`powershell.exe`; no `pwsh`); generated `.reg` files stay UTF-16LE from M3a. Every cargo command carries `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu';`. | Script or toolchain incompatibility on this host. |
@@ -120,7 +120,7 @@ duplicate or renumber it.
 
 | Key | Title | Target | Request action | `show_custom_ui` |
 |---|---|---:|---|---|
-| `bic.root` | `Built-in Compress` | — | — | — |
+| `bicRoot` | `Built-in Compress` | — | — | — |
 | `bic.to500kb` | `To 500 KB` | 512000 | `preset` | false |
 | `bic.to1mb` | `To 1 MB` | 1048576 | `preset` | false |
 | `bic.to2mb` | `To 2 MB` | 2097152 | `preset` | false |
@@ -215,7 +215,7 @@ registrations are reproducible; `xtask` only selects between them.
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
           <desktop4:FileExplorerContextMenus>
             <desktop5:ItemType Type="*">
-              <desktop5:Verb Id="bic.root" Clsid="@CLSID@" />
+              <desktop5:Verb Id="bicRoot" Clsid="@CLSID@" />
             </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>

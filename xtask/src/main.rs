@@ -723,7 +723,7 @@ mod tests {
             "Id=\"BuiltInCompress\"",
             "d6f197f4-302b-4bda-9c9b-bd6300c919d3",
             "bic-win-shell-0.1.0-dev1.dll",
-            "Verb Id=\"bic.root\" Clsid=\"d6f197f4-302b-4bda-9c9b-bd6300c919d3\"",
+            "Verb Id=\"bicRoot\" Clsid=\"d6f197f4-302b-4bda-9c9b-bd6300c919d3\"",
         ] {
             assert!(
                 stamped.contains(expected),
