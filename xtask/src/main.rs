@@ -20,6 +20,268 @@ pub const P50_TARGET_MS: f64 = 150.0;
 
 const RESULTS_PATH: &str = "docs/superpowers/2026-11-25-m1-cold-start-bench.md";
 
+/// Committed sparse-package identity values (design spec §5, token table).
+/// `xtask` only selects between the pinned dev/release pairs; it never
+/// generates a CLSID, so repeat registrations are reproducible.
+pub const PACKAGE_NAME: &str = "BuiltInCompress";
+pub const APP_ID: &str = "BuiltInCompress";
+pub const VERSION: &str = "0.1.0.0";
+pub const EXE: &str = "bic-gui.exe";
+pub const DEV_PUBLISHER: &str = "CN=Ronggo";
+pub const DEV_CLSID: &str = "d6f197f4-302b-4bda-9c9b-bd6300c919d3";
+pub const RELEASE_CLSID: &str = "cfe6cc55-6cc5-4b21-a486-57a490f1e122";
+pub const DEV_DLL: &str = "bic-win-shell-0.1.0-dev1.dll";
+pub const RELEASE_DLL: &str = "bic-win-shell.dll";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StampMode {
+    Dev,
+    Release,
+}
+
+impl StampMode {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "dev" => Ok(Self::Dev),
+            "release" => Ok(Self::Release),
+            other => Err(format!(
+                "invalid --mode value `{other}`; expected dev or release"
+            )),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StampArgs {
+    pub mode: StampMode,
+    pub out: PathBuf,
+    pub publisher: String,
+}
+
+/// Strict parsing: unknown flags, duplicates and missing values are errors.
+pub fn parse_stamp_args(args: &[String]) -> Result<StampArgs, String> {
+    let mut mode = None;
+    let mut out = None;
+    let mut publisher = None;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        if !matches!(flag, "--mode" | "--out" | "--publisher") {
+            return Err(format!(
+                "unexpected argument or flag `{flag}`; expected --mode dev|release --out PATH [--publisher SUBJECT]"
+            ));
+        }
+        let already_set = match flag {
+            "--mode" => mode.is_some(),
+            "--out" => out.is_some(),
+            "--publisher" => publisher.is_some(),
+            _ => unreachable!(),
+        };
+        if already_set {
+            return Err(format!("duplicate {flag}"));
+        }
+        i += 1;
+        let value = args
+            .get(i)
+            .ok_or_else(|| format!("{flag} expects a value"))?;
+        if value.starts_with("--") {
+            return Err(format!("{flag} expects a value, got flag `{value}`"));
+        }
+        match flag {
+            "--mode" => mode = Some(StampMode::parse(value)?),
+            "--out" => out = Some(PathBuf::from(value)),
+            "--publisher" => publisher = Some(value.clone()),
+            _ => unreachable!(),
+        }
+        i += 1;
+    }
+    Ok(StampArgs {
+        mode: mode.ok_or("--mode is required (dev|release)")?,
+        out: out.ok_or("--out is required")?,
+        // Release certificates are deferred (R2); callers pass the real
+        // Subject with --publisher. The placeholder keeps the command usable.
+        publisher: publisher.unwrap_or_else(|| DEV_PUBLISHER.to_owned()),
+    })
+}
+
+/// Absolute path of the committed manifest template, independent of CWD.
+pub fn manifest_template_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask has a workspace parent")
+        .join("integrations/windows/AppxManifest.xml.template")
+}
+
+/// Replace every §5 token and refuse to write a partially stamped manifest.
+pub fn stamp_manifest(template: &str, args: &StampArgs) -> Result<String, String> {
+    let (clsid, dll) = match args.mode {
+        StampMode::Dev => (DEV_CLSID, DEV_DLL),
+        StampMode::Release => (RELEASE_CLSID, RELEASE_DLL),
+    };
+    let mut stamped = template.to_owned();
+    for (token, value) in [
+        ("@PUBLISHER@", args.publisher.as_str()),
+        ("@VERSION@", VERSION),
+        ("@APP_ID@", APP_ID),
+        ("@CLSID@", clsid),
+        ("@DLL@", dll),
+        ("@EXE@", EXE),
+    ] {
+        stamped = stamped.replace(token, value);
+    }
+    if let Some(start) = stamped.find('@') {
+        let tail = &stamped[start + 1..];
+        let end = tail
+            .find('@')
+            .ok_or_else(|| "unclosed @ token in manifest template".to_owned())?;
+        return Err(format!("unsubstituted manifest token: @{}@", &tail[..end]));
+    }
+    Ok(stamped)
+}
+
+pub fn run_stamp(args: &[String]) -> Result<(), String> {
+    let args = parse_stamp_args(args)?;
+    if args.mode == StampMode::Release && args.publisher == DEV_PUBLISHER {
+        eprintln!(
+            "stamp-manifest: release mode is using the dev publisher placeholder; pass --publisher <release certificate Subject>"
+        );
+    }
+    let template = fs::read_to_string(manifest_template_path())
+        .map_err(|err| format!("cannot read manifest template: {err}"))?;
+    let stamped = stamp_manifest(&template, &args)?;
+    if let Some(parent) = args.out.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create output directory {}: {err}", parent.display()))?;
+    }
+    fs::write(&args.out, stamped)
+        .map_err(|err| format!("cannot write {}: {err}", args.out.display()))?;
+    println!("stamp-manifest: wrote {}", args.out.display());
+    Ok(())
+}
+
+/// Win32 side-by-side identity resource embedded in `bic-gui.exe` as
+/// resource 1 / RT_MANIFEST. This is deliberately NOT an Appx `<Package>`
+/// manifest: `stamp-manifest` produces the package identity, this command
+/// produces the `<assembly><msix>` resource that makes the GUI process carry
+/// that identity (MS Learn error 0x80073D54 otherwise).
+pub const SIDEBYSIDE_IDENTITY_TEMPLATE: &str = "\
+<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<assembly manifestVersion=\"1.0\" xmlns=\"urn:schemas-microsoft-com:asm.v1\">\n\
+  <msix xmlns=\"urn:schemas-microsoft-com:msix.v1\"\n\
+        publisher=\"@IDENTITY_PUBLISHER@\"\n\
+        packageName=\"@IDENTITY_PACKAGE@\"\n\
+        applicationId=\"@IDENTITY_APPLICATION@\" />\n\
+</assembly>\n";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StampIdentityArgs {
+    pub out: PathBuf,
+    pub publisher: String,
+    pub package: String,
+    pub application: String,
+}
+
+/// Escape attribute values so a certificate Subject containing XML metacharacters
+/// cannot break the generated resource. Unlike `stamp_manifest`, a plain `@` in a
+/// Subject (e.g. `user@host`) is left alone.
+fn escape_xml_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Strict parsing: `--publisher` is mandatory for the release identity, while
+/// package/application defaults are the pinned spec §5 values.
+pub fn parse_stamp_identity_args(args: &[String]) -> Result<StampIdentityArgs, String> {
+    let mut out = None;
+    let mut publisher = None;
+    let mut package = None;
+    let mut application = None;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        if !matches!(
+            flag,
+            "--out" | "--publisher" | "--package" | "--application"
+        ) {
+            return Err(format!(
+                "unexpected argument or flag `{flag}`; expected --out PATH --publisher SUBJECT [--package NAME --application ID]"
+            ));
+        }
+        let already_set = match flag {
+            "--out" => out.is_some(),
+            "--publisher" => publisher.is_some(),
+            "--package" => package.is_some(),
+            "--application" => application.is_some(),
+            _ => unreachable!(),
+        };
+        if already_set {
+            return Err(format!("duplicate {flag}"));
+        }
+        i += 1;
+        let value = args
+            .get(i)
+            .ok_or_else(|| format!("{flag} expects a value"))?;
+        if value.starts_with("--") {
+            return Err(format!("{flag} expects a value, got flag `{value}`"));
+        }
+        match flag {
+            "--out" => out = Some(PathBuf::from(value)),
+            "--publisher" => publisher = Some(value.clone()),
+            "--package" => package = Some(value.clone()),
+            "--application" => application = Some(value.clone()),
+            _ => unreachable!(),
+        }
+        i += 1;
+    }
+    let publisher = publisher.ok_or("--publisher is required (release certificate Subject)")?;
+    if publisher.trim().is_empty() {
+        return Err("--publisher must not be empty".to_owned());
+    }
+    Ok(StampIdentityArgs {
+        out: out.ok_or("--out is required")?,
+        publisher,
+        package: package.unwrap_or_else(|| PACKAGE_NAME.to_owned()),
+        application: application.unwrap_or_else(|| APP_ID.to_owned()),
+    })
+}
+
+/// Stamped `<assembly><msix>` resource. Only the known tokens are replaced;
+/// an `@` in a certificate Subject is data, not an unstamped token.
+pub fn stamp_msix_identity(args: &StampIdentityArgs) -> Result<String, String> {
+    if args.package.trim().is_empty() || args.application.trim().is_empty() {
+        return Err("package/application IDs must not be empty".to_owned());
+    }
+    let mut stamped = SIDEBYSIDE_IDENTITY_TEMPLATE.to_owned();
+    for (token, value) in [
+        ("@IDENTITY_PUBLISHER@", args.publisher.as_str()),
+        ("@IDENTITY_PACKAGE@", args.package.as_str()),
+        ("@IDENTITY_APPLICATION@", args.application.as_str()),
+    ] {
+        stamped = stamped.replace(token, &escape_xml_attribute(value));
+    }
+    if stamped.contains("@IDENTITY_") {
+        return Err("unsubstituted identity token in side-by-side manifest".to_owned());
+    }
+    Ok(stamped)
+}
+
+pub fn run_stamp_identity(args: &[String]) -> Result<(), String> {
+    let args = parse_stamp_identity_args(args)?;
+    let stamped = stamp_msix_identity(&args)?;
+    if let Some(parent) = args.out.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create output directory {}: {err}", parent.display()))?;
+    }
+    fs::write(&args.out, stamped)
+        .map_err(|err| format!("cannot write {}: {err}", args.out.display()))?;
+    println!("stamp-msix-identity: wrote {}", args.out.display());
+    Ok(())
+}
+
 /// Minimal fixed request: Custom mode with no paths, so the GUI presents its
 /// first frame without starting any engine work.
 const REQUEST_JSON: &str = r#"{"schema":1,"action":"custom","target_bytes":512000,"policy":"auto","paths":[],"origin":"direct"}"#;
@@ -127,6 +389,15 @@ fn print_help() {
     println!("    bench-cold-start    Measure cold start across {LAUNCHES_DEFAULT} fresh launches");
     println!("      --launches N      Number of launches (default {LAUNCHES_DEFAULT})");
     println!("      --binary PATH     GUI executable to launch");
+    println!("    stamp-manifest      Stamp the sparse Appx manifest template");
+    println!("      --mode dev|release  Select the committed CLSID/DLL pair");
+    println!("      --out PATH        Destination XML file");
+    println!("      --publisher SUB   Override Identity/@Publisher (default {DEV_PUBLISHER})");
+    println!("    stamp-msix-identity Stamp the GUI's <assembly><msix> identity resource");
+    println!("      --out PATH        Destination .manifest file (keep outside staging\\)");
+    println!("      --publisher SUB   Release certificate Subject (required)");
+    println!("      --package NAME    Package name (default {PACKAGE_NAME})");
+    println!("      --application ID  Application Id (default {APP_ID})");
     println!("    --help              Print this help");
 }
 
@@ -374,6 +645,18 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        Some("stamp-manifest") => {
+            if let Err(err) = run_stamp(&args[1..]) {
+                eprintln!("stamp-manifest: {err}");
+                std::process::exit(2);
+            }
+        }
+        Some("stamp-msix-identity") => {
+            if let Err(err) = run_stamp_identity(&args[1..]) {
+                eprintln!("stamp-msix-identity: {err}");
+                std::process::exit(2);
+            }
+        }
         Some("--help") | Some("-h") | None => print_help(),
         Some(other) => {
             eprintln!("unknown command: `{other}`");
@@ -406,5 +689,176 @@ mod tests {
     fn bench_reports_one_sample_per_launch() {
         let samples = bench_with(3, || "BIC_TRACE frame_present 12345us\n".to_string());
         assert_eq!(samples, vec![12345, 12345, 12345]);
+    }
+
+    #[test]
+    fn stamped_manifest_has_no_tokens() {
+        let out = env::temp_dir().join(format!(
+            "bic-stamped-manifest-test-{}.xml",
+            std::process::id()
+        ));
+        let out_arg = out.to_string_lossy().into_owned();
+        run_stamp(&[
+            "--mode".to_owned(),
+            "dev".to_owned(),
+            "--out".to_owned(),
+            out_arg,
+        ])
+        .expect("stamp-manifest dev must succeed");
+        let stamped = fs::read_to_string(&out).expect("stamped manifest must be readable");
+        let _ = fs::remove_file(&out);
+
+        let rest = stamped.as_str();
+        while let Some(start) = rest.find('@') {
+            let tail = &rest[start + 1..];
+            let end = tail
+                .find('@')
+                .expect("unclosed @token@ in stamped manifest");
+            panic!("unsubstituted token: @{}@", &tail[..end]);
+        }
+
+        for expected in [
+            "Publisher=\"CN=Ronggo\"",
+            "Version=\"0.1.0.0\"",
+            "Id=\"BuiltInCompress\"",
+            "d6f197f4-302b-4bda-9c9b-bd6300c919d3",
+            "bic-win-shell-0.1.0-dev1.dll",
+            "Verb Id=\"bic.root\" Clsid=\"d6f197f4-302b-4bda-9c9b-bd6300c919d3\"",
+        ] {
+            assert!(
+                stamped.contains(expected),
+                "stamped manifest is missing {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn release_stamp_uses_stable_clsid_dll_and_publisher_override() {
+        let template = fs::read_to_string(manifest_template_path()).expect("template exists");
+        let args = parse_stamp_args(&[
+            "--mode".to_owned(),
+            "release".to_owned(),
+            "--out".to_owned(),
+            "release.xml".to_owned(),
+            "--publisher".to_owned(),
+            "CN=Release Cert".to_owned(),
+        ])
+        .expect("release args parse");
+        let stamped = stamp_manifest(&template, &args).expect("release stamp succeeds");
+        assert!(stamped.contains("Publisher=\"CN=Release Cert\""));
+        assert!(stamped.contains(RELEASE_CLSID));
+        assert!(stamped.contains(RELEASE_DLL));
+        assert!(!stamped.contains(DEV_CLSID));
+        assert!(!stamped.contains(DEV_DLL));
+        assert!(!stamped.contains('@'));
+    }
+
+    #[test]
+    fn stamp_args_reject_bad_input() {
+        assert!(parse_stamp_args(&[]).is_err());
+        assert!(parse_stamp_args(&["--mode".into(), "beta".into()]).is_err());
+        assert!(parse_stamp_args(&["--bogus".into()]).is_err());
+        assert!(parse_stamp_args(&["--out".into(), "x.xml".into()]).is_err());
+        assert!(parse_stamp_args(&[
+            "--mode".into(),
+            "dev".into(),
+            "--out".into(),
+            "x.xml".into(),
+            "--extra".into(),
+        ])
+        .is_err());
+        assert!(parse_stamp_args(&[
+            "--mode".into(),
+            "dev".into(),
+            "--mode".into(),
+            "release".into(),
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn stamp_identity_emits_assembly_msix_with_release_ids() {
+        let out = env::temp_dir().join(format!(
+            "bic-stamped-identity-test-{}.manifest",
+            std::process::id()
+        ));
+        let out_arg = out.to_string_lossy().into_owned();
+        run_stamp_identity(&[
+            "--out".to_owned(),
+            out_arg,
+            "--publisher".to_owned(),
+            "CN=Release & Co".to_owned(),
+        ])
+        .expect("stamp-msix-identity must succeed");
+        let stamped = fs::read_to_string(&out).expect("stamped identity must be readable");
+        let _ = fs::remove_file(&out);
+
+        assert!(
+            !stamped.contains('@'),
+            "all identity tokens must be replaced"
+        );
+        assert!(
+            !stamped.contains("<Package"),
+            "identity resource is not an Appx manifest"
+        );
+        for expected in [
+            "<assembly manifestVersion=\"1.0\" xmlns=\"urn:schemas-microsoft-com:asm.v1\">",
+            "<msix xmlns=\"urn:schemas-microsoft-com:msix.v1\"",
+            "publisher=\"CN=Release &amp; Co\"",
+            "packageName=\"BuiltInCompress\"",
+            "applicationId=\"BuiltInCompress\"",
+        ] {
+            assert!(
+                stamped.contains(expected),
+                "identity resource is missing {expected}: {stamped}"
+            );
+        }
+    }
+
+    #[test]
+    fn stamp_identity_respects_explicit_ids_and_at_in_subject() {
+        let args = parse_stamp_identity_args(&[
+            "--out".into(),
+            "id.manifest".into(),
+            "--publisher".into(),
+            "CN=user@host".into(),
+            "--package".into(),
+            "OtherPackage".into(),
+            "--application".into(),
+            "OtherApp".into(),
+        ])
+        .expect("identity args parse");
+        let stamped = stamp_msix_identity(&args).expect("identity stamp succeeds");
+        assert!(stamped.contains("publisher=\"CN=user@host\""));
+        assert!(stamped.contains("packageName=\"OtherPackage\""));
+        assert!(stamped.contains("applicationId=\"OtherApp\""));
+    }
+
+    #[test]
+    fn stamp_identity_args_reject_bad_input() {
+        assert!(parse_stamp_identity_args(&[]).is_err());
+        assert!(parse_stamp_identity_args(&["--out".into(), "x".into()]).is_err());
+        assert!(parse_stamp_identity_args(&[
+            "--publisher".into(),
+            "".into(),
+            "--out".into(),
+            "x".into(),
+        ])
+        .is_err());
+        assert!(parse_stamp_identity_args(&[
+            "--publisher".into(),
+            "CN=X".into(),
+            "--out".into(),
+            "x".into(),
+            "--bogus".into(),
+        ])
+        .is_err());
+        assert!(parse_stamp_identity_args(&[
+            "--publisher".into(),
+            "CN=X".into(),
+            "--publisher".into(),
+            "CN=Y".into(),
+        ])
+        .is_err());
     }
 }

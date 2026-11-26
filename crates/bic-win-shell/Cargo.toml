@@ -1,0 +1,26 @@
+[package]
+name = "bic-win-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+# `#[implement]` expands to ::windows_core paths, so the core crate must be a
+# direct dependency even though `windows::core` re-exports it.
+windows-core = "0.62"
+
+[dev-dependencies]
+bic-ipc = { path = "../bic-ipc" }
+serde_json.workspace = true

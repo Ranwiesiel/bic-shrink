@@ -524,6 +524,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bic-win-shell"
+version = "0.1.0"
+dependencies = [
+ "bic-ipc",
+ "serde_json",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "bincode"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
