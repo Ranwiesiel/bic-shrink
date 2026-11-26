@@ -76,9 +76,36 @@ impl IExplorerCommand_Impl for ExplorerCommand_Impl {
         Ok(state)
     }
 
-    // Placeholder for Task 4's collect/write/spawn flow.
-    fn Invoke(&self, _psiitemarray: Ref<IShellItemArray>, _pbc: Ref<IBindCtx>) -> Result<()> {
-        Err(E_NOTIMPL.into())
+    fn Invoke(&self, psiitemarray: Ref<IShellItemArray>, _pbc: Ref<IBindCtx>) -> Result<()> {
+        // The root is a container with sentinel action/target; never render a
+        // request for VerbKey::Root.
+        if self.verb == VerbKey::Root {
+            return Err(E_NOTIMPL.into());
+        }
+
+        let paths = crate::paths::collect_paths(psiitemarray.ok()?)?;
+        if paths.is_empty() {
+            // Nothing usable in the selection: no GUI launch, still S_OK.
+            return Ok(());
+        }
+
+        let verb = spec(self.verb);
+        let request = crate::request::RequestSpec {
+            action: verb.action,
+            target_bytes: verb.target_bytes,
+            paths,
+            show_custom_ui: verb.show_custom_ui,
+        };
+        let file = crate::paths::write_request(&std::env::temp_dir(), &request)?;
+        let exe = crate::module_dir().join("bic-gui.exe");
+
+        match crate::spawn::spawn_gui(&exe, &file, true) {
+            Ok(()) => Ok(()),
+            Err(error) if crate::spawn::should_retry_without_breakaway(&error) => {
+                crate::spawn::spawn_gui(&exe, &file, false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn GetFlags(&self) -> Result<u32> {
@@ -159,6 +186,74 @@ mod tests {
             *object.get().state.borrow(),
             Some((array.as_raw() as usize, ECS_ENABLED.0 as u32))
         );
+    }
+
+    #[test]
+    fn invoke_with_500_paths_writes_one_request() {
+        let _guard = test_serial();
+        let _com = crate::paths::test_support::ComApartment::new();
+        let before = crate::paths::test_support::request_files();
+
+        let mut paths = Vec::with_capacity(500);
+        for index in 0..500 {
+            paths.push(crate::paths::test_support::unique_temp_file(&format!(
+                "sel{index:03}"
+            )));
+        }
+        for path in &paths {
+            std::fs::write(path, b"x").expect("source file");
+        }
+        let array = crate::paths::test_support::shell_item_array(&paths)
+            .expect("real IShellItemArray with 500 items");
+
+        let command: IExplorerCommand =
+            ComObject::new(ExplorerCommand::new(VerbKey::To1Mb, DEV_CLSID)).into_interface();
+        let _ = unsafe { command.Invoke(&array, None::<&IBindCtx>) };
+
+        let after = crate::paths::test_support::request_files();
+        let created: Vec<_> = after.difference(&before).collect();
+        assert_eq!(
+            created.len(),
+            1,
+            "one Invoke must write exactly one request"
+        );
+
+        let text = std::fs::read_to_string(created[0]).expect("request must be readable");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("valid request JSON");
+        assert_eq!(value["schema"], 1);
+        assert_eq!(value["action"], "preset");
+        assert_eq!(value["target_bytes"], 1_048_576);
+        assert_eq!(value["policy"], "auto");
+        assert_eq!(value["origin"], "win-shell");
+        assert_eq!(value["paths"].as_array().expect("paths array").len(), 500);
+
+        let command_line = crate::spawn::take_test_command_line().expect("spawn was attempted");
+        assert!(command_line.contains("--request"));
+        for path in &paths {
+            assert!(
+                !command_line.contains(&path.to_string_lossy().to_string()),
+                "raw selected path reached argv: {path:?}"
+            );
+        }
+
+        let _ = std::fs::remove_file(created[0]);
+        for path in &paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn root_invoke_is_non_invokable() {
+        let _guard = test_serial();
+        let _com = crate::paths::test_support::ComApartment::new();
+        let before = crate::paths::test_support::request_files();
+
+        let command: IExplorerCommand =
+            ComObject::new(ExplorerCommand::new(VerbKey::Root, DEV_CLSID)).into_interface();
+        let error = unsafe { command.Invoke(None::<&IShellItemArray>, None::<&IBindCtx>) }
+            .expect_err("root must refuse Invoke");
+        assert_eq!(error.code(), E_NOTIMPL);
+        assert_eq!(crate::paths::test_support::request_files(), before);
     }
 
     #[test]
