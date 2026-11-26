@@ -97,6 +97,8 @@ Self-consistency rows (one per task):
 - Final whole-branch review dispatched, agent `ses_de870da60ffeQq2L8VejU20fB4`, diff `b7b0b38..b1d5614` (7 commits).
 - Final review: no Critical; 2 Important (committed ledger still scaffold — controller updates were uncommitted; spec §6 still names superseded `ExtractIconEx`); 8 Minor. Reviewer triage: none of the deferred minors are merge blockers; recommended p95 arithmetic fix and cheap payload-test hardening.
 - Final: one consolidated fix wave dispatched, agent `ses_de86e5d8cffe4fc4gOihskg5KO`, covering both Important items plus the recommended cheap minors; BASE `b1d5614`.
+- Final: fix wave DONE, commits `095f1da` (ledger preserved), `056bbdf` (spec §6 aligned), `0d17150` (doc/payload-test hardening); registration/icon/fmt/workspace(149)/wasm all exit 0; bench not re-run; M1 bench doc untouched. Controller raw-byte check confirms no U+FFFD in the committed ledger.
+- Final: scoped re-review dispatched, agent `ses_de86a8bf5ffew7wNrzxPUXXHsG`, fix diff `b1d5614..0d17150`.
 
 ## VM-only checks the operator must run (none executed on this host)
 
