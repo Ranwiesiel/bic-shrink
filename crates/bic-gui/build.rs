@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+use std::process::Command;
+
 fn main() {
     slint_build::compile_with_config(
         "ui/app.slint",
@@ -5,4 +8,94 @@ fn main() {
             .embed_resources(slint_build::EmbedResourcesKind::EmbedForSoftwareRenderer),
     )
     .unwrap();
+
+    embed_windows_icon();
+}
+
+/// Embed the shell icon resource into the executable on Windows targets only.
+fn embed_windows_icon() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+
+    let windres = find_windres();
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is not set"));
+    let object = out_dir.join("shell.o");
+    let rc = PathBuf::from("../../integrations/windows/shell.rc");
+    let ico = PathBuf::from("../../integrations/windows/assets/bic.ico");
+
+    let status = Command::new(&windres)
+        .arg("-i")
+        .arg(&rc)
+        .arg("-o")
+        .arg(&object)
+        .arg("-O")
+        .arg("coff")
+        .arg("-F")
+        .arg("pe-x86-64")
+        .status()
+        .unwrap_or_else(|e| panic!("failed to run {}: {e}", windres.display()));
+    assert!(
+        status.success(),
+        "{} failed with status {status}",
+        windres.display()
+    );
+
+    println!("cargo:rustc-link-arg={}", object.display());
+    println!("cargo:rerun-if-changed={}", rc.display());
+    println!("cargo:rerun-if-changed={}", ico.display());
+    println!("cargo:rerun-if-env-changed=BIC_WINDRES");
+}
+
+/// Locate windres in the documented search order, reporting every attempt on failure.
+fn find_windres() -> PathBuf {
+    let mut attempted: Vec<String> = Vec::new();
+
+    for var in ["BIC_WINDRES", "WINDRES"] {
+        match std::env::var_os(var) {
+            Some(value) => {
+                let candidate = PathBuf::from(&value);
+                attempted.push(format!("{var}={}", candidate.display()));
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+            None => attempted.push(format!("{var} (not set)")),
+        }
+    }
+
+    match std::env::var_os("PATH") {
+        Some(path) => {
+            for dir in std::env::split_paths(&path) {
+                for name in ["windres.exe", "windres"] {
+                    let candidate = dir.join(name);
+                    attempted.push(candidate.display().to_string());
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        None => attempted.push("PATH (not set)".to_owned()),
+    }
+
+    for candidate in [
+        r"C:\msys64\mingw64\bin\windres.exe",
+        r"C:\msys64\usr\bin\windres.exe",
+        r"C:\MinGW\bin\windres.exe",
+        r"C:\Program Files\Git\mingw64\bin\windres.exe",
+        r"C:\Program Files (x86)\Git\mingw64\bin\windres.exe",
+        r"C:\Strawberry\c\bin\windres.exe",
+    ] {
+        let candidate = PathBuf::from(candidate);
+        attempted.push(candidate.display().to_string());
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+
+    panic!(
+        "windres.exe not found; attempted in order:\n  {}",
+        attempted.join("\n  ")
+    );
 }
