@@ -1,4 +1,4 @@
-﻿# Offline structural test for register.ps1 (Windows PowerShell 5.1, no modules).
+﻿# Offline structural test for register.ps1 and unregister.ps1 (Windows PowerShell 5.1, no modules).
 # It drives the -RegFile seam only: no live HKCR/HKLM writes are performed.
 $ErrorActionPreference = 'Stop'
 
@@ -9,6 +9,7 @@ $registerScript = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..\regist
 $install = 'D:\Bic 🚀'
 $exePath = Join-Path $install 'bic-gui.exe'
 $regFile = Join-Path ([System.IO.Path]::GetTempPath()) ('bic-registration-{0}.reg' -f [guid]::NewGuid().ToString('N'))
+$unregRegFile = $null
 
 $failures = New-Object 'System.Collections.Generic.List[string]'
 $createdDir = $false
@@ -124,11 +125,74 @@ try {
             $script:failures.Add("FAIL [forbidden token]: .reg content contains '$token'")
         }
     }
+
+    # Unregistration: removal-only payload naming exactly the five M3a keys.
+    # The install directory deliberately has no bic-gui.exe (already uninstalled).
+    $unregisterScript = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..\unregister.ps1'))
+    $uninstalledInstall = 'D:\already-uninstalled'
+    $unregRegFile = Join-Path ([System.IO.Path]::GetTempPath()) ('bic-unregistration-{0}.reg' -f [guid]::NewGuid().ToString('N'))
+
+    $global:LASTEXITCODE = 0
+    & $unregisterScript -InstallDir $uninstalledInstall -RegFile $unregRegFile
+    if ($LASTEXITCODE -ne 0) {
+        $script:failures.Add("FAIL [exit code]: unregister.ps1 exited with $LASTEXITCODE")
+    }
+    if (-not (Test-Path -LiteralPath $unregRegFile -PathType Leaf)) {
+        throw "unregister.ps1 did not create the .reg file at $unregRegFile"
+    }
+
+    $unregContent = Get-Content -LiteralPath $unregRegFile -Encoding Unicode -Raw
+    if (-not $unregContent.StartsWith('Windows Registry Editor Version 5.00', [System.StringComparison]::Ordinal)) {
+        $script:failures.Add('FAIL [unreg header]: .reg does not start with "Windows Registry Editor Version 5.00"')
+    }
+
+    $removalStubs = @(
+        '[-HKEY_LOCAL_MACHINE\SOFTWARE\Classes\*\shell\BuiltInCompress]'
+        '[-HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell\Bic500kb]'
+        '[-HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell\Bic1mb]'
+        '[-HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell\Bic2mb]'
+        '[-HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell\BicCustom]'
+    )
+    foreach ($stub in $removalStubs) {
+        Assert-Contains $unregContent $stub 'removal stub'
+        Assert-Count $unregContent $stub 1 'removal stub multiplicity'
+    }
+
+    $unregLines = $unregContent -split '\r?\n'
+    $bracketLines = @($unregLines | Where-Object { $_.StartsWith('[', [System.StringComparison]::Ordinal) })
+    if ($bracketLines.Count -ne 5) {
+        $script:failures.Add("FAIL [unreg key header count]: expected exactly 5 lines beginning with '[', found $($bracketLines.Count)")
+    }
+    foreach ($line in $bracketLines) {
+        if ($removalStubs -cnotcontains $line) {
+            $script:failures.Add("FAIL [unreg extra key header]: unexpected line <$line>")
+        }
+    }
+    foreach ($line in $unregLines) {
+        if ($line.StartsWith('[HKEY', [System.StringComparison]::Ordinal)) {
+            $script:failures.Add("FAIL [unreg re-addition]: line begins with [HKEY <$line>")
+        }
+    }
+
+    # Header first, then the five removals in the contracted order.
+    $unregCursor = 0
+    foreach ($line in (@('Windows Registry Editor Version 5.00') + $removalStubs)) {
+        $at = $unregContent.IndexOf($line, $unregCursor, [System.StringComparison]::Ordinal)
+        if ($at -lt 0) {
+            $script:failures.Add("FAIL [unreg order]: <$line> is missing or out of order")
+            $unregCursor = 0
+        } else {
+            $unregCursor = $at + $line.Length
+        }
+    }
 } catch {
     $script:failures.Add("FAIL [exception]: $_")
 } finally {
     if (Test-Path -LiteralPath $regFile -PathType Leaf) {
         Remove-Item -LiteralPath $regFile -Force
+    }
+    if ($unregRegFile -and (Test-Path -LiteralPath $unregRegFile -PathType Leaf)) {
+        Remove-Item -LiteralPath $unregRegFile -Force
     }
     if ($createdExe -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {
         Remove-Item -LiteralPath $exePath -Force
@@ -145,5 +209,5 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 
-Write-Host 'PASS: register.ps1 emits the exact expected registry payload via -RegFile'
+Write-Host 'PASS: register.ps1 and unregister.ps1 emit the exact expected payloads via -RegFile'
 exit 0
