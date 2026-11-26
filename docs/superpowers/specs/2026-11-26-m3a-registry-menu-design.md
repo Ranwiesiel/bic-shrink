@@ -151,8 +151,13 @@ Windows-only branch:
 The resource ID is 101, so the registry icon string resolves as
 `<install>\bic-gui.exe,-101`. Validation is offline: after
 `cargo build --release -p bic-gui`, a PowerShell check P/Invokes
-`ExtractIconEx` with resource index `-101` and requires a non-null handle;
-`bic.ico` itself must load via `System.Drawing.Icon`.
+`LoadLibraryEx(..., LOAD_LIBRARY_AS_DATAFILE)` on the exe and
+`LoadImage(MAKEINTRESOURCE(101), IMAGE_ICON)` on that module, requiring a
+non-null handle; `bic.ico` itself must load via `System.Drawing.Icon`.
+*Superseded wording:* an earlier draft named `ExtractIconEx` with resource
+index `-101`. That method is no longer authoritative because it can return a
+fallback icon when resource 101 is absent; the `LoadLibraryEx` + `LoadImage`
+method above is the ruled validation (see the plan's Global Constraints).
 
 ## 7. Script interface
 
