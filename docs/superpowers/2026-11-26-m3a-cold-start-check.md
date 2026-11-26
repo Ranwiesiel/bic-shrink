@@ -1,10 +1,14 @@
 # M3a cold-start check (recorded 2026-11-26)
 
-**Verdict: THRESHOLD BREACH — STOP FOR INVESTIGATION.** The 150 ms p50 cap was
-not breached, but the measured p50 is **more than 10% above the M1 baseline** in
-two consecutive runs. This is **not** recorded as "no regression". Escalate to
-the controller / operator before the milestone can be accepted; do not push the
-branch or open a PR.
+**Verdict: NO M3A-ATTRIBUTABLE REGRESSION.** The absolute 150 ms p50 cap passes
+in every run. The earlier "threshold breach" reading against the 2026-11-25 M1
+baseline (29.534 ms) has been superseded by a controller-run, same-session A/B
+on this host: the unmodified `main` control was marginally *slower* than the M3a
+binary, so the >10% delta reflects a stale baseline recorded under different
+host state, not a regression caused by icon resource 101. See
+"Controller A/B resolution" below. The original M3a runs and the M1 baseline
+are retained below as historical evidence; do not push the branch or open a PR
+without the operator's instruction.
 
 ## Command and environment
 
@@ -46,25 +50,42 @@ elevation).
 | p50 delta vs M1 | — | +9.825 ms (**+33.27%**) | +7.374 ms (**+24.97%**) |
 | p95 delta vs M1 | — | +15.385 ms (+52.09%) | +11.189 ms (+37.89%) |
 
-10%-above-baseline ceiling: `29.534 × 1.10 = 32.4874 ms`. Both M3a p50 values
-exceed it (39.359 ms and 36.908 ms), so the >10% stop condition is triggered;
-the deviation is reproducible across two runs, not a single outlier. Both p50
-values remain well below the 150 ms absolute target.
+Historical analysis (superseded by the same-session A/B below): 10%-above-baseline
+ceiling `29.534 × 1.10 = 32.4874 ms`. Both M3a p50 values exceeded it (39.359 ms
+and 36.908 ms), which triggered the stop condition at the time. Both p50 values
+remained well below the 150 ms absolute target.
+
+## Controller A/B resolution
+
+The controller ran a controlled A/B on this same host, immediately back-to-back,
+after the original readings above. Command form used (pinned toolchain prefix on
+every cargo invocation, 50 launches per run):
+
+```
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'; cargo xtask bench-cold-start --launches 50 --binary D:\Project\built-in-compress\target\release\bic-gui.exe
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'; cargo xtask bench-cold-start --launches 50 --binary target\release\bic-gui.exe
+```
+
+| Run | Binary | p50 | p95 |
+| --- | --- | ---: | ---: |
+| CONTROL | unmodified `main` at `b7b0b38`, no icon resource — `D:\Project\built-in-compress\target\release\bic-gui.exe` | 37.517 ms (37517 us) | 42.257 ms (42257 us) |
+| M3A | worktree binary with resource 101 — `target\release\bic-gui.exe` | 37.247 ms (37247 us) | 41.063 ms (41063 us) |
+
+M3a is marginally faster than the control (p50 0.270 ms lower, p95 1.194 ms
+lower) — within noise, and certainly not a regression attributable to the icon
+resource. The M1 bench doc was restored with
+`git checkout -- docs/superpowers/2026-11-25-m1-cold-start-bench.md` after each
+A/B run, so the recorded M1 baseline was not clobbered.
 
 ## Gate interpretation
 
-- 150 ms absolute p50 cap: **PASS** (39.359 ms / 36.908 ms, both far below).
-- >10% vs M1 baseline stop condition: **FAIL** — investigation required.
-- Recorded outcome: **threshold breach; milestone paused pending investigation**.
-  No claim of "no regression" is made.
-
-Resource embedding adds no startup work by design (the PE resource directory
-is mapped, not executed), so the shift is more likely environmental (host load,
-page-cache state at run time, or a difference in the measured binary's build
-conditions) than caused by icon resource 101. This is a hypothesis only — it
-has **not** been established here. The controller/operator should decide whether
-to re-bench on a quiet host or with caches controlled, and whether to treat the
-10% rule as a hard gate for M3a before accepting the milestone.
+- 150 ms absolute p50 cap: **PASS** — all readings are far below 150 ms
+  (historical M3a 39.359 / 36.908 ms; A/B control 37.517 ms, M3a 37.247 ms).
+- >10% vs 2026-11-25 M1 baseline: **superseded** — that baseline was recorded
+  under different host state; the same-session control is the valid comparison
+  and shows no M3a-attributable regression.
+- Verdict: **NO M3A-ATTRIBUTABLE REGRESSION**. Cold-start does not block the
+  milestone; VM runtime checks remain operator-only.
 
 ## M1 evidence restoration
 
