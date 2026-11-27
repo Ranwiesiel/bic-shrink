@@ -90,6 +90,25 @@ fn tier2_last_resort(
     })
 }
 
+/// Smallest effective DPI among images that meaningfully contribute to the
+/// document's pixels. A 2 px logo's `width / 8.5` fallback is 0.235 dpi and
+/// must not cap every real scan at 0.117 dpi; images below 0.1% of the total
+/// pixel count cannot materially affect the output size. `None` means no
+/// usable DPI exists at all, which hands the document to the last resort.
+fn representative_min_dpi(analysis: &PdfAnalysis) -> Option<f32> {
+    let total_px: u64 = analysis.images.iter().map(|i| u64::from(i.pixels)).sum();
+    let cutoff = (total_px / 1000).max(16);
+    let min = analysis
+        .images
+        .iter()
+        .filter(|image| image.inline.is_none())
+        .filter(|image| u64::from(image.pixels) >= cutoff)
+        .map(|image| image.effective_dpi)
+        .filter(|dpi| *dpi > 0.0 && dpi.is_finite())
+        .fold(f32::MAX, f32::min);
+    (min < f32::MAX).then_some(min)
+}
+
 /// Tier 0 → tier 1 with a bounded DPI search. No tier ever rasterises a page;
 /// if even the policy's resolution floor cannot fit, search reports
 /// `Infeasible` with the size measured at the smallest DPI tried.
@@ -143,17 +162,7 @@ pub fn compress_pdf(
         .iter()
         .map(|image| image.effective_dpi)
         .fold(0.0f32, f32::max);
-    let min_dpi = analysis
-        .images
-        .iter()
-        // Inline images carry their own CTM-based DPI and are rewritten into
-        // bounded-size XObjects by tier 1; a small logo must never steer the
-        // global DPI search and downscale real scans (final review finding 2).
-        .filter(|image| image.inline.is_none())
-        .map(|image| image.effective_dpi)
-        .filter(|dpi| *dpi > 0.0 && dpi.is_finite())
-        .fold(f32::MAX, f32::min);
-    if !min_dpi.is_finite() || min_dpi <= 0.0 {
+    let Some(min_dpi) = representative_min_dpi(&analysis) else {
         return tier2_last_resort(
             bytes,
             target,
@@ -163,7 +172,7 @@ pub fn compress_pdf(
             cancel,
             &analysis,
         );
-    }
+    };
     // The policy's resolution floor is a fraction of native effective DPI.
     let floor_dpi = min_dpi * policy.s_floor.max(0.01);
     // projected = image_bytes·(dpi/effective_dpi)² + non_image_bytes. Use the
@@ -313,6 +322,61 @@ mod tests {
             }
         }
         out
+    }
+
+    /// One page with a 200 px image placed at 100 dpi and a 2 px image that is
+    /// never painted, so only the `width / 8.5` fallback applies to it.
+    fn placed_and_unplaced_pdf() -> Vec<u8> {
+        let content = b"q 144 0 0 72 0 0 cm /Im0 Do Q";
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R /Im1 6 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                String::from_utf8_lossy(content)
+            )
+            .into_bytes(),
+            b"<< /Type /XObject /Subtype /Image /Width 200 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length 2 >>\nstream\nxy\nendstream".to_vec(),
+            b"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length 2 >>\nstream\nxy\nendstream".to_vec(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// A tiny unplaced image's fallback DPI must not become the document-wide
+    /// search floor; otherwise one 2 px logo crushes every real scan.
+    #[test]
+    fn unplaced_tiny_image_does_not_lower_the_dpi_floor() {
+        let doc = lopdf::Document::load_mem(&placed_and_unplaced_pdf()).unwrap();
+        let a = analyse(&doc);
+        let unplaced = a.images.iter().find(|i| i.width == 2).unwrap();
+        assert!((unplaced.effective_dpi - 2.0 / 8.5).abs() < 0.01);
+        let placed = a.images.iter().find(|i| i.width == 200).unwrap();
+        assert!((placed.effective_dpi - 100.0).abs() < 0.01);
+        // The 2 px image is 4 of 20,004 pixels, far below the 0.1% cutoff.
+        assert_eq!(representative_min_dpi(&a), Some(100.0));
     }
 
     #[test]
