@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use bic_core::exec::{Progress, StageName};
+use bic_core::probe::{Kind, Probe};
 use bic_core::report::{FileReport, JobReport, Warning};
 use bic_core::Status;
 
@@ -25,6 +26,66 @@ pub struct ResultView {
     pub auto_close: bool,
 }
 
+/// Pure view model for the selected-file card. `Probe` is mapped to this in
+/// the I/O layer so formatting stays testable without touching the disk.
+#[derive(Debug, Clone)]
+pub struct FileInfo {
+    pub name: String,
+    pub bytes: u64,
+    pub kind: Kind,
+    pub pages: Option<u32>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl FileInfo {
+    pub fn from_probe(name: String, bytes: u64, probe: &Probe) -> Self {
+        Self {
+            name,
+            bytes,
+            kind: probe.kind,
+            pages: probe.pages,
+            width: probe.width,
+            height: probe.height,
+        }
+    }
+}
+
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Jpeg => "JPEG",
+        Kind::Png => "PNG",
+        Kind::WebP => "WebP",
+        Kind::Pdf => "PDF",
+        Kind::Unsupported => "unsupported format",
+    }
+}
+
+/// One-file reads as `name, size, kind and detail`; batches show only the
+/// count and total size so the line stays short.
+pub fn format_file_info(infos: &[FileInfo]) -> String {
+    if infos.is_empty() {
+        return String::new();
+    }
+    if infos.len() == 1 {
+        let info = &infos[0];
+        let detail = match info.kind {
+            Kind::Pdf => match info.pages {
+                Some(pages) => format!("PDF, {pages} pages"),
+                None => "PDF".to_owned(),
+            },
+            Kind::Jpeg | Kind::Png | Kind::WebP => {
+                format!("{}, {}x{}", kind_label(info.kind), info.width, info.height)
+            }
+            Kind::Unsupported => "unsupported format".to_owned(),
+        };
+        format!("{}, {}, {}", info.name, format_bytes(info.bytes), detail)
+    } else {
+        let total: u64 = infos.iter().map(|info| info.bytes).sum();
+        format!("{} files, {} total", infos.len(), format_bytes(total))
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ViewState {
     pub files: Vec<FileView>,
@@ -41,6 +102,11 @@ pub struct ViewState {
     /// Measured minimum turned into a friendly target the user can retry with.
     /// Set only for an Unreachable file that reported `min_achievable_bytes`.
     pub suggested_target: Option<u64>,
+    /// The user is present (Custom or a retry), so a finished job must leave
+    /// the result row — including Show in folder — on screen.
+    pub interactive: bool,
+    /// Read-only selected-file description for the Custom panel.
+    pub file_info: String,
     pub stage: Option<StageName>,
     pub try_harder: bool,
     pub custom_visible: bool,
@@ -57,6 +123,8 @@ pub struct ViewState {
 pub fn initial_view(launch: &Launch) -> ViewState {
     ViewState {
         custom_visible: matches!(launch, Launch::Custom { .. })
+            || matches!(launch, Launch::Request(r) if r.show_custom_ui),
+        interactive: matches!(launch, Launch::Custom { .. })
             || matches!(launch, Launch::Request(r) if r.show_custom_ui),
         ..ViewState::default()
     }
@@ -185,7 +253,7 @@ fn apply_job_report(state: &mut ViewState, job: &JobReport) {
     state.result = Some(ResultView {
         reached_all,
         summary,
-        auto_close: reached_all,
+        auto_close: reached_all && !state.interactive,
     });
     state.show_folder = reached_all;
 }
@@ -433,6 +501,58 @@ mod tests {
         assert!(state.show_folder);
         // §3.1 reveals the produced output; a later file cannot replace it.
         assert_eq!(state.output_path, Some(PathBuf::from("doc-compressed.pdf")));
+    }
+
+    #[test]
+    fn interactive_success_keeps_the_result_row_open() {
+        let mut state = ViewState::default();
+        state.interactive = true;
+        start(&mut state);
+        apply(
+            &mut state,
+            Progress::FileFinished {
+                index: 0,
+                report: file_report(Status::Ok),
+            },
+        );
+        apply(
+            &mut state,
+            Progress::Finished(job_report(vec![file_report(Status::Ok)])),
+        );
+        let result = state.result.as_ref().expect("no result after Finished");
+        assert!(result.reached_all);
+        assert!(!result.auto_close, "Show in folder must stay clickable");
+        assert!(state.show_folder);
+    }
+
+    #[test]
+    fn file_info_formats_single_file_and_batch() {
+        let one = FileInfo {
+            name: "proceedings.pdf".into(),
+            bytes: 104_971_311,
+            kind: Kind::Pdf,
+            pages: Some(624),
+            width: 0,
+            height: 0,
+        };
+        assert_eq!(
+            format_file_info(&[one.clone()]),
+            "proceedings.pdf, 105.0 MB, PDF, 624 pages"
+        );
+        let image = FileInfo {
+            name: "photo.jpg".into(),
+            bytes: 40_000,
+            kind: Kind::Jpeg,
+            pages: None,
+            width: 4000,
+            height: 3000,
+        };
+        assert_eq!(
+            format_file_info(&[image.clone()]),
+            "photo.jpg, 40 KB, JPEG, 4000x3000"
+        );
+        assert_eq!(format_file_info(&[one, image]), "2 files, 105.0 MB total");
+        assert_eq!(format_file_info(&[]), "");
     }
 
     #[test]
