@@ -37,6 +37,8 @@ const TIER2_DEFAULT_DPI: u32 = 150;
 /// final save (not tier 0 itself) opts in here. Level 6 actually compresses the
 /// stream; the builder's default of 0 would only wrap it in an empty filter.
 fn save_pdf(doc: &mut Document) -> anyhow::Result<Vec<u8>> {
+    let expected_pages = doc.get_pages().len();
+    let expected_objects = doc.objects.len();
     let options = lopdf::SaveOptions::builder()
         .use_object_streams(true)
         .use_xref_streams(true)
@@ -45,6 +47,37 @@ fn save_pdf(doc: &mut Document) -> anyhow::Result<Vec<u8>> {
     let mut out = Vec::new();
     doc.save_with_options(&mut out, options)
         .context("serialising PDF")?;
+
+    // lopdf 0.37's object-stream writer silently drops objects once more than
+    // ~100 of them are compressible: a 624-page proceedings PDF came back with
+    // 4 pages after this save. Verify the page tree and object count survived;
+    // if they did not, retry with xref streams only, which preserve both.
+    let intact = Document::load_mem(&out)
+        .map(|saved| {
+            saved.get_pages().len() == expected_pages && saved.objects.len() >= expected_objects
+        })
+        .unwrap_or(false);
+    if intact {
+        return Ok(out);
+    }
+
+    let fallback = lopdf::SaveOptions::builder()
+        .use_object_streams(false)
+        .use_xref_streams(true)
+        .compression_level(6)
+        .build();
+    let mut out = Vec::new();
+    doc.save_with_options(&mut out, fallback)
+        .context("serialising PDF without object streams")?;
+    let intact = Document::load_mem(&out)
+        .map(|saved| {
+            saved.get_pages().len() == expected_pages && saved.objects.len() >= expected_objects
+        })
+        .unwrap_or(false);
+    anyhow::ensure!(
+        intact,
+        "PDF save lost page-tree data: expected {expected_pages} pages / {expected_objects} objects"
+    );
     Ok(out)
 }
 
@@ -363,6 +396,70 @@ mod tests {
             .as_bytes(),
         );
         out
+    }
+
+    /// A plain multi-page PDF whose objects are all compressible. Above ~100
+    /// objects lopdf's object-stream writer silently drops most page nodes.
+    fn many_pages_pdf(count: usize) -> Vec<u8> {
+        let mut objects: Vec<Vec<u8>> = Vec::new();
+        let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 3 + i * 2)).collect();
+        objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+        objects.push(
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.join(" "),
+                count
+            )
+            .into_bytes(),
+        );
+        for i in 0..count {
+            let content = 4 + i * 2;
+            objects.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {content} 0 R >>"
+                )
+                .into_bytes(),
+            );
+            objects.push(b"<< /Length 0 >>\nstream\n\nendstream".to_vec());
+        }
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// Regression: the final save must never return fewer pages than it read,
+    /// even when lopdf's object-stream writer would drop them.
+    #[test]
+    fn save_pdf_keeps_every_page_with_many_compressible_objects() {
+        let src = many_pages_pdf(150);
+        assert_eq!(pdf_page_count(&src), 150);
+        let out = compress_pdf(
+            &src,
+            src.len() as u64,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        )
+        .expect("compression must succeed");
+        assert_eq!(pdf_page_count(&out.bytes), 150, "pages were lost on save");
     }
 
     /// A tiny unplaced image's fallback DPI must not become the document-wide
