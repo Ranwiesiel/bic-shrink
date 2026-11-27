@@ -113,6 +113,7 @@ export component AppWindow inherits Window {
     in-out property <bool> allow-lower: false;
     in-out property <string> result-text: "";
     in-out property <bool> show-folder-visible: false;
+    in-out property <string> file-info-text: "";
     in-out property <float> progress: 0;
     in-out property <string> progress-text: "";
     in-out property <string> file-count-text: "";
@@ -126,6 +127,7 @@ export component AppWindow inherits Window {
     callback show-in-folder-requested();
     callback use-suggestion-requested();
     callback unit-requested(string);
+    callback add-files-requested();
 
     background: Palette.base;
 
@@ -270,6 +272,26 @@ export component AppWindow inherits Window {
                     padding: 12px;
                     spacing: 9px;
 
+                    // Read-only description of the current selection, filled
+                    // by a background probe so a large PDF never blocks UI.
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 6px;
+                        background: Palette.quiet;
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            Text {
+                                text: root.file-info-text;
+                                font-family: "Noto Sans";
+                                font-size: 11px;
+                                color: Palette.muted;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
                     HorizontalLayout {
                         spacing: 8px;
                         Text {
@@ -370,6 +392,12 @@ export component AppWindow inherits Window {
                             primary: true;
                             enabled: !root.stopping;
                             clicked => { root.compress-requested(); }
+                        }
+                        ActionButton {
+                            label: "Add files…";
+                            button-min-width: 92px;
+                            enabled: !root.stopping;
+                            clicked => { root.add-files-requested(); }
                         }
                         ActionButton {
                             label: "Cancel";
