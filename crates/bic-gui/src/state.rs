@@ -28,6 +28,9 @@ pub struct ResultView {
 #[derive(Debug, Clone, Default)]
 pub struct ViewState {
     pub files: Vec<FileView>,
+    /// Selected input shown in the header before the first engine event (Custom
+    /// mode waits for Compress, so `files` is still empty then).
+    pub selected_name: Option<String>,
     /// First produced output, used by §3.1 "Show in folder". The engine reports
     /// it as a string; it stays `None` for skipped/unreachable files.
     pub output_path: Option<PathBuf>,
@@ -35,6 +38,9 @@ pub struct ViewState {
     /// the unreachable message (signed PDFs can be both).
     pub warning: Option<String>,
     pub unreachable_text: Option<String>,
+    /// Measured minimum turned into a friendly target the user can retry with.
+    /// Set only for an Unreachable file that reported `min_achievable_bytes`.
+    pub suggested_target: Option<u64>,
     pub stage: Option<StageName>,
     pub try_harder: bool,
     pub custom_visible: bool,
@@ -98,6 +104,7 @@ pub fn apply(state: &mut ViewState, event: Progress) {
             state.stage = None;
             state.result = None;
             state.unreachable_text = None;
+            state.suggested_target = None;
             state.try_harder = false;
             state.show_folder = false;
             state.output_path = None;
@@ -130,6 +137,7 @@ pub fn apply(state: &mut ViewState, event: Progress) {
                 // `warning` label stays untouched — a signed PDF can be both
                 // warned about and unreachable (controller ruling).
                 state.try_harder = true;
+                state.suggested_target = report.min_achievable_bytes.map(suggest_target);
                 state.unreachable_text = Some(unreachable_summary(&report));
             }
         }
@@ -182,12 +190,33 @@ fn apply_job_report(state: &mut ViewState, job: &JobReport) {
     state.show_folder = reached_all;
 }
 
+/// Round a measured minimum up to a friendly, typeable target. A 10% margin
+/// keeps the suggestion off the exact measured edge; the step grows with the
+/// file size so the number stays easy to read (40 MB, not 38,774,797 bytes).
+pub fn suggest_target(min: u64) -> u64 {
+    let with_margin = min.saturating_add(min / 10);
+    let step = if with_margin >= 100_000_000 {
+        10_000_000
+    } else if with_margin >= 10_000_000 {
+        5_000_000
+    } else if with_margin >= 1_000_000 {
+        1_000_000
+    } else if with_margin >= 100_000 {
+        100_000
+    } else {
+        // parse_target's floor is 10,000 bytes.
+        10_000
+    };
+    with_margin.div_ceil(step).saturating_mul(step)
+}
+
 fn unreachable_summary(report: &FileReport) -> String {
     let target = format_bytes(report.target_bytes);
     match report.min_achievable_bytes {
         Some(min) => format!(
-            "Can't reach {target}. Closest is {} at acceptable quality.",
-            format_bytes(min)
+            "Can't reach {target}. Closest is {}. Try {}.",
+            format_bytes(min),
+            format_bytes(suggest_target(min))
         ),
         None => format!(
             "Can't reach {target}. Even the lowest quality cannot fit it. \
@@ -198,7 +227,7 @@ fn unreachable_summary(report: &FileReport) -> String {
 
 /// Binding §10-style human size (decimal KB/MB), matching the §7.4 example
 /// "Can't reach 500 KB. Closest is 610 KB at acceptable quality."
-fn format_bytes(bytes: u64) -> String {
+pub fn format_bytes(bytes: u64) -> String {
     if bytes >= 1_000_000 {
         format!("{:.1} MB", bytes as f64 / 1_000_000.0)
     } else if bytes >= 1_000 {
@@ -309,6 +338,32 @@ mod tests {
             .expect("no closest-achievable summary");
         assert!(summary.contains("Closest is"), "{summary}");
         assert!(summary.contains("610 KB"), "{summary}");
+        assert_eq!(state.suggested_target, Some(700_000));
+    }
+
+    #[test]
+    fn suggested_target_is_friendly_and_never_below_the_minimum() {
+        // A 100 MB PDF reporting ~35.2 MB available gets a clean 40 MB target.
+        assert_eq!(suggest_target(35_249_816), 40_000_000);
+        assert_eq!(suggest_target(610_000), 700_000);
+        assert_eq!(suggest_target(9_000), 10_000);
+        assert!(suggest_target(u64::MAX) >= u64::MAX - 10_000_000);
+        for min in [1, 9_999, 10_000, 99_999, 999_999, 9_999_999, 35_249_816] {
+            assert!(suggest_target(min) >= min, "min {min}");
+        }
+    }
+
+    #[test]
+    fn a_new_file_clears_the_previous_suggestion() {
+        let mut state = ViewState::default();
+        start(&mut state);
+        let mut report = file_report(Status::Unreachable);
+        report.min_achievable_bytes = Some(35_249_816);
+        apply(&mut state, Progress::FileFinished { index: 0, report });
+        assert!(state.suggested_target.is_some());
+
+        start(&mut state);
+        assert_eq!(state.suggested_target, None);
     }
 
     #[test]

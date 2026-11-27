@@ -45,6 +45,7 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
             .files
             .first()
             .map(|file| file.name.as_str())
+            .or(state.selected_name.as_deref())
             .unwrap_or("")
             .into(),
     );
@@ -52,6 +53,14 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
     // label until Progress::Finished supplies the real outcome.
     let stage_text = if state.stopping {
         "Stopping…"
+    } else if state.suggested_target.is_some() || state.try_harder {
+        "Target not reached"
+    } else if let Some(result) = &state.result {
+        if result.reached_all {
+            "Done"
+        } else {
+            "Finished"
+        }
     } else {
         match state.stage {
             Some(stage) => stage_label(stage),
@@ -72,6 +81,12 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
         .unwrap_or("");
     app.set_result_text(result_text.into());
     app.set_show_folder_visible(state.show_folder);
+    app.set_progress(progress_value(state) as f32);
+    let suggestion = state
+        .suggested_target
+        .map(|target| format!("Use {}", state::format_bytes(target)));
+    app.set_suggestion_text(suggestion.as_deref().unwrap_or("").into());
+    app.set_suggestion_visible(suggestion.is_some());
     // `target-text`, `policy-text` and `allow-lower` are Custom inputs owned by
     // the user between Compress clicks. The 16 ms pump must not reset them;
     // they are written only by `bind_custom_inputs` and Try harder… below.
@@ -121,6 +136,7 @@ fn start_job(
         view.files.clear();
         view.warning = None;
         view.unreachable_text = None;
+        view.suggested_target = None;
         view.stage = None;
         view.try_harder = false;
         view.stopping = false;
@@ -157,6 +173,40 @@ fn target_for_view(launch: &Launch, config: &Config) -> u64 {
         Launch::Request(request) => request.target_bytes,
         Launch::Preset { target, .. } => *target,
     }
+}
+
+/// Deterministic 0..1 fill from completed files plus the current file's stage.
+/// No animation: the bar only advances when the engine reports real progress.
+fn progress_value(state: &ViewState) -> f64 {
+    if state.files.is_empty() {
+        return 0.0;
+    }
+    if state.result.is_some() || state.try_harder || state.suggested_target.is_some() {
+        return 1.0;
+    }
+    let total = state
+        .files
+        .first()
+        .map(|file| file.total)
+        .unwrap_or(1)
+        .max(1) as f64;
+    let done = state
+        .files
+        .iter()
+        .filter(|file| file.status.is_some())
+        .count() as f64;
+    let current = state.files.iter().rev().any(|file| file.status.is_none());
+    let within = match (current, state.stage) {
+        (true, Some(stage)) => match stage {
+            StageName::Analysing => 0.12,
+            StageName::Searching => 0.45,
+            StageName::Encoding => 0.75,
+            StageName::Verifying => 0.92,
+        },
+        (true, None) => 0.04,
+        (false, _) => 1.0,
+    };
+    ((done + within) / total).clamp(0.0, 1.0)
 }
 
 fn stage_label(stage: StageName) -> &'static str {
@@ -236,6 +286,11 @@ fn main() {
 
     let mut view = state::initial_view(&launch);
     view.target_bytes = target_for_view(&launch, &config.borrow());
+    view.selected_name = paths
+        .borrow()
+        .first()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
     if let Launch::Custom { allow_lower, .. } = &launch {
         view.allow_lower = *allow_lower;
     }
@@ -426,6 +481,28 @@ fn main() {
         // a job. Compress applies the same Launch::Custom mapping.
     });
 
+    // Accept the measured suggestion as an ordinary Custom retry at acceptable
+    // quality. "Try harder…" remains the separate lower-quality path.
+    let suggest_app = app.as_weak();
+    let suggest_ui = ui_state.clone();
+    app.on_use_suggestion_requested(move || {
+        let Some(target) = suggest_ui.borrow().view.suggested_target else {
+            return;
+        };
+        if let Some(app) = suggest_app.upgrade() {
+            app.set_target_text(target.to_string().into());
+            app.set_allow_lower(false);
+            app.set_custom_visible(true);
+        }
+        let mut ui = suggest_ui.borrow_mut();
+        ui.view.target_bytes = target;
+        ui.view.allow_lower = false;
+        ui.view.custom_visible = true;
+        ui.view.try_harder = false;
+        // Clearing the source also hides the row on the next pump tick.
+        ui.view.suggested_target = None;
+    });
+
     let compress_app = app.as_weak();
     let compress_ui = ui_state.clone();
     let compress_paths = paths.clone();
@@ -566,5 +643,32 @@ mod tests {
     fn custom_request_prefills_its_target() {
         let config = Config::default();
         assert_eq!(target_for_view(&custom_request(true), &config), 1_048_576);
+    }
+
+    #[test]
+    fn progress_advances_only_on_reported_stages() {
+        let mut view = ViewState::default();
+        view.files.push(state::FileView {
+            index: 0,
+            total: 1,
+            name: "a.pdf".into(),
+            status: None,
+        });
+        assert_eq!(progress_value(&view), 0.04);
+        for (stage, expected) in [
+            (StageName::Analysing, 0.12),
+            (StageName::Searching, 0.45),
+            (StageName::Encoding, 0.75),
+            (StageName::Verifying, 0.92),
+        ] {
+            view.stage = Some(stage);
+            assert_eq!(progress_value(&view), expected);
+        }
+        view.result = Some(state::ResultView {
+            reached_all: true,
+            summary: "Compressed 1 of 1 files.".into(),
+            auto_close: true,
+        });
+        assert_eq!(progress_value(&view), 1.0);
     }
 }
