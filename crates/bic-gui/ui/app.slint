@@ -22,10 +22,11 @@ component ActionButton inherits Rectangle {
     in property <bool> primary: false;
     in property <bool> selected: false;
     in property <bool> enabled: true;
+    in property <length> button-min-width: 88px;
     callback clicked();
 
     height: 30px;
-    min-width: 88px;
+    min-width: root.button-min-width;
     border-radius: 6px;
     opacity: root.enabled ? 1 : 0.45;
     background: !root.enabled ? Palette.quiet
@@ -113,6 +114,9 @@ export component AppWindow inherits Window {
     in-out property <string> result-text: "";
     in-out property <bool> show-folder-visible: false;
     in-out property <float> progress: 0;
+    in-out property <string> progress-text: "";
+    in-out property <string> file-count-text: "";
+    in-out property <string> unit-text: "MB";
     in-out property <string> suggestion-text: "";
     in-out property <bool> suggestion-visible: false;
 
@@ -121,6 +125,7 @@ export component AppWindow inherits Window {
     callback compress-requested();
     callback show-in-folder-requested();
     callback use-suggestion-requested();
+    callback unit-requested(string);
 
     background: Palette.base;
 
@@ -187,6 +192,21 @@ export component AppWindow inherits Window {
                     font-size: 12px;
                     color: Palette.ink;
                     horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.file-count-text;
+                    font-family: "Noto Sans";
+                    font-size: 10px;
+                    color: Palette.muted;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.progress-text;
+                    font-family: "Noto Sans";
+                    font-size: 11px;
+                    font-weight: FontWeight.bold;
+                    color: Palette.accent;
                     vertical-alignment: center;
                 }
             }
@@ -277,6 +297,27 @@ export component AppWindow inherits Window {
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                 }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            ActionButton {
+                                label: "B";
+                                button-min-width: 38px;
+                                selected: root.unit-text == "B";
+                                clicked => { root.unit-requested("B"); }
+                            }
+                            ActionButton {
+                                label: "KB";
+                                button-min-width: 42px;
+                                selected: root.unit-text == "KB";
+                                clicked => { root.unit-requested("KB"); }
+                            }
+                            ActionButton {
+                                label: "MB";
+                                button-min-width: 42px;
+                                selected: root.unit-text == "MB";
+                                clicked => { root.unit-requested("MB"); }
                             }
                         }
                     }
