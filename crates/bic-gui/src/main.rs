@@ -10,6 +10,7 @@ mod trace;
 slint::include_modules!();
 
 use bic_core::exec::{Progress, StageName};
+use bic_core::probe::Kind;
 use bic_core::report::JobReport;
 use bic_ipc::{parse_target, PolicyChoice};
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -40,6 +41,7 @@ struct UiState {
 /// the timer calls this with accumulated state after draining each `Progress`
 /// batch. Crate-visible so the pump can reuse it directly.
 pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
+    app.set_file_info_text(state.file_info.as_str().into());
     app.set_file_name(
         state
             .files
@@ -122,6 +124,38 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
     // `target-text`, `policy-text` and `allow-lower` are Custom inputs owned by
     // the user between Compress clicks. The 16 ms pump must not reset them;
     // they are written only by `bind_custom_inputs` and Try harder… below.
+}
+
+/// Read-only description of the selection. Probing a large PDF is slow, so
+/// this runs on a worker thread and only the finished string reaches the UI.
+fn collect_file_info(paths: &[PathBuf]) -> String {
+    let mut infos = Vec::with_capacity(paths.len());
+    for path in paths {
+        let bytes = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        match bic_core::probe::probe(path) {
+            Ok(probe) => infos.push(state::FileInfo::from_probe(name, bytes, &probe)),
+            Err(_) => infos.push(state::FileInfo {
+                name,
+                bytes,
+                kind: Kind::Unsupported,
+                pages: None,
+                width: 0,
+                height: 0,
+            }),
+        }
+    }
+    state::format_file_info(&infos)
+}
+
+fn spawn_info_probe(paths: Vec<PathBuf>, tx: mpsc::Sender<String>) {
+    std::thread::spawn(move || {
+        let text = collect_file_info(&paths);
+        let _ = tx.send(text);
+    });
 }
 
 /// Write the Custom inputs once when the panel opens (or reopens via Try
@@ -367,8 +401,12 @@ fn main() {
     let config_dir = config::config_dir();
     let config = Rc::new(RefCell::new(Config::load(&config_dir)));
     let paths = Rc::new(RefCell::new(launch_paths(&launch)));
+    let (info_tx, info_rx) = mpsc::channel::<String>();
+    let info_rx = Rc::new(RefCell::new(info_rx));
+    spawn_info_probe(paths.borrow().clone(), info_tx.clone());
 
     let mut view = state::initial_view(&launch);
+    view.file_info = "Reading selection…".into();
     view.target_bytes = target_for_view(&launch, &config.borrow());
     view.selected_name = paths
         .borrow()
@@ -418,6 +456,7 @@ fn main() {
     let pump_drop_config = config.clone();
     let pump_drop_tx = progress_tx.clone();
     let pump_drop_slot = job_slot.clone();
+    let pump_info_rx = info_rx.clone();
     let pump_timer = Timer::default();
     pump_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         // Retry the native drop hook until it installs or the bounded attempts
@@ -454,7 +493,17 @@ fn main() {
             );
         }
 
+        let mut info_text = None;
+        {
+            let rx = pump_info_rx.borrow_mut();
+            while let Ok(text) = rx.try_recv() {
+                info_text = Some(text);
+            }
+        }
         let mut state = pump_state.borrow_mut();
+        if let Some(text) = info_text {
+            state.view.file_info = text;
+        }
         let had_auto_close = state
             .view
             .result
@@ -563,6 +612,7 @@ fn main() {
         // The unreachable result row has done its job; replace it with the
         // Custom panel instead of showing two Cancel buttons at once.
         ui.view.try_harder = false;
+        ui.view.interactive = true;
         // §7.4: open Custom and wait for Compress; this callback never starts
         // a job. Compress applies the same Launch::Custom mapping.
     });
@@ -587,6 +637,7 @@ fn main() {
         ui.view.allow_lower = false;
         ui.view.custom_visible = true;
         ui.view.try_harder = false;
+        ui.view.interactive = true;
         // Clearing the source also hides the row on the next pump tick.
         ui.view.suggested_target = None;
     });
@@ -611,6 +662,39 @@ fn main() {
             );
         }
         app.set_unit_text(unit.into());
+    });
+
+    // Add files to an open Custom panel. The native dialog is cross-platform
+    // through rfd; the probe runs off the UI thread so large PDFs stay smooth.
+    let add_app = app.as_weak();
+    let add_paths = paths.clone();
+    let add_ui = ui_state.clone();
+    let add_tx = info_tx.clone();
+    app.on_add_files_requested(move || {
+        let Some(app) = add_app.upgrade() else {
+            return;
+        };
+        let picked = rfd::FileDialog::new()
+            .add_filter("Supported files", &["pdf", "jpg", "jpeg", "png", "webp"])
+            .pick_files();
+        let Some(picked) = picked else {
+            return;
+        };
+        if picked.is_empty() {
+            return;
+        }
+        add_paths.borrow_mut().extend(picked);
+        let snapshot = add_paths.borrow().clone();
+        if let Some(first) = snapshot.first() {
+            let name = first
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| first.to_string_lossy().into_owned());
+            add_ui.borrow_mut().view.selected_name = Some(name.clone());
+            app.set_file_name(name.into());
+        }
+        add_ui.borrow_mut().view.file_info = "Reading selection…".into();
+        spawn_info_probe(snapshot, add_tx.clone());
     });
 
     let compress_app = app.as_weak();
