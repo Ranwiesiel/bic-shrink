@@ -1,7 +1,9 @@
 //! Launch `bic-gui.exe` with a single `--request <file>` argument.
 
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 
 use windows::core::{Error, Result, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
@@ -9,6 +11,9 @@ use windows::Win32::System::Threading::{
     CreateProcessW, CREATE_BREAKAWAY_FROM_JOB, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
     STARTUPINFOW,
 };
+
+use crate::paths::write_request;
+use crate::request::RequestSpec;
 
 fn creation_flags(breakaway: bool) -> PROCESS_CREATION_FLAGS {
     if breakaway {
@@ -42,6 +47,72 @@ fn push_quoted(out: &mut Vec<u16>, path: &Path) {
     out.push(b'"' as u16);
     out.extend(path.as_os_str().encode_wide());
     out.push(b'"' as u16);
+}
+
+/// Spawn requests still in flight. Tests and the timing harness wait on this
+/// before touching the staged executable or request files.
+static PENDING: AtomicUsize = AtomicUsize::new(0);
+static PENDING_LOCK: Mutex<()> = Mutex::new(());
+static PENDING_DONE: Condvar = Condvar::new();
+
+/// Queue request writing and the real `CreateProcessW` on a worker so `Invoke`
+/// returns as soon as the selected paths are collected. Neither task needs the
+/// shell apartment. A server lock keeps this DLL loaded until the worker
+/// finishes, because the worker executes code from the DLL.
+pub fn spawn_request_deferred(exe: PathBuf, spec: RequestSpec) {
+    PENDING.fetch_add(1, Ordering::AcqRel);
+    crate::server_lock();
+    let worker_exe = exe.clone();
+    let worker_spec = spec.clone();
+    let worker = std::thread::Builder::new()
+        .name("bic-gui-spawn".into())
+        .spawn(move || {
+            if let Err(error) = launch(&worker_exe, &worker_spec) {
+                eprintln!("bic-win-shell: cannot launch GUI: {error:#}");
+            }
+            finish();
+        });
+    if worker.is_err() {
+        // Thread creation failed: undo the lifetime guards and launch inline so
+        // the GUI is still started rather than silently lost.
+        finish();
+        if let Err(error) = launch(&exe, &spec) {
+            eprintln!("bic-win-shell: cannot launch GUI: {error:#}");
+        }
+    }
+}
+
+fn launch(exe: &Path, spec: &RequestSpec) -> windows::core::Result<()> {
+    let request = write_request(&std::env::temp_dir(), spec)?;
+    spawn_gui(exe, &request, true).or_else(|error| {
+        if should_retry_without_breakaway(&error) {
+            spawn_gui(exe, &request, false)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn finish() {
+    crate::server_unlock();
+    PENDING.fetch_sub(1, Ordering::AcqRel);
+    let _guard = PENDING_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    PENDING_DONE.notify_all();
+}
+
+/// Block until every queued spawn has finished. Used by the timing harness and
+/// by tests that inspect the command line or delete the staged executable.
+pub fn wait_for_pending_spawns() {
+    let mut guard = PENDING_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    while PENDING.load(Ordering::Acquire) > 0 {
+        guard = PENDING_DONE
+            .wait(guard)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
 }
 
 /// Start the GUI in the caller's desktop (no `CREATE_NO_WINDOW`) and return
