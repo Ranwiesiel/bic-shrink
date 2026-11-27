@@ -219,3 +219,24 @@ Branch remains unpushed; no PR or merge.
 
 - **Root cause:** `main.rs` classified every `Launch::Request` as unattended, so the Custom shell request started the job after the first frame even though `show_custom_ui` made the Custom panel visible. The target field also defaulted to `0` instead of the request's `target_bytes`.
 - **Ruling:** `is_unattended` now exempts `Launch::Request` with `show_custom_ui`, and `target_for_view` pre-fills from the request. *Cost if wrong:* Custom either compresses immediately (no user choice) or shows an invalid `0` target.
+
+## Post-M3b `Invoke` latency fix (2026-11-27)
+
+- **Ruling (operator-approved):** defer the schema-1 request write and the real
+  `CreateProcessW` to a worker thread instead of running them inside
+  `IExplorerCommand::Invoke`. The shell callback now only collects paths from
+  the `IShellItemArray` and hands the `RequestSpec` to the worker; neither
+  deferred task needs the shell apartment. A server lock keeps the DLL loaded
+  until the worker finishes, and a public `wait_for_pending_spawns()` lets the
+  bench harness and tests wait before touching the staged executable or request
+  files. The frozen contracts are unchanged.
+- **Measurement:** a phase profile over 100 calls / 500 shell items found
+  `CreateProcessW` at 8.0 ms, path collection at 2.4 ms and request write at
+  2.0 ms, so the old synchronous target was unreachable. After the fix the
+  harness records **p50 3.856 ms / p95 16.650 ms** — the < 5 ms p50 target is
+  met. Details are regenerated in
+  `docs/superpowers/2026-11-26-m3b-invoke-bench.md`.
+- **Cost if wrong:** the GUI appears a few milliseconds later than with the
+  synchronous launch, and a deferred write/spawn failure is logged rather than
+  returned as an `Invoke` HRESULT. Unmatched-rule risk is limited to the
+  thread-creation fallback, which launches inline.

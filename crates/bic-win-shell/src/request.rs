@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 /// The schema-1 request fields the shell shim is allowed to write.
+#[derive(Clone)]
 pub struct RequestSpec {
     pub action: &'static str,
     pub target_bytes: u64,
