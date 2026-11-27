@@ -45,6 +45,7 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
             .files
             .first()
             .map(|file| file.name.as_str())
+            .or(state.selected_name.as_deref())
             .unwrap_or("")
             .into(),
     );
@@ -52,6 +53,14 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
     // label until Progress::Finished supplies the real outcome.
     let stage_text = if state.stopping {
         "Stopping…"
+    } else if state.suggested_target.is_some() || state.try_harder {
+        "Target not reached"
+    } else if let Some(result) = &state.result {
+        if result.reached_all {
+            "Done"
+        } else {
+            "Finished"
+        }
     } else {
         match state.stage {
             Some(stage) => stage_label(stage),
@@ -72,6 +81,44 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
         .unwrap_or("");
     app.set_result_text(result_text.into());
     app.set_show_folder_visible(state.show_folder);
+    let progress = progress_value(state);
+    app.set_progress(progress as f32);
+    app.set_progress_text(
+        if state.files.is_empty() {
+            String::new()
+        } else {
+            format!("{:.0}%", progress * 100.0)
+        }
+        .into(),
+    );
+    let total = state
+        .files
+        .first()
+        .map(|file| file.total)
+        .unwrap_or(state.files.len());
+    let current = state
+        .files
+        .iter()
+        .rev()
+        .find(|file| file.status.is_none())
+        .or_else(|| state.files.last());
+    app.set_file_count_text(
+        if state.files.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "File {} of {}",
+                current.map(|file| file.index + 1).unwrap_or(total),
+                total
+            )
+        }
+        .into(),
+    );
+    let suggestion = state
+        .suggested_target
+        .map(|target| format!("Use {}", state::format_bytes(target)));
+    app.set_suggestion_text(suggestion.as_deref().unwrap_or("").into());
+    app.set_suggestion_visible(suggestion.is_some());
     // `target-text`, `policy-text` and `allow-lower` are Custom inputs owned by
     // the user between Compress clicks. The 16 ms pump must not reset them;
     // they are written only by `bind_custom_inputs` and Try harder… below.
@@ -79,10 +126,62 @@ pub(crate) fn sync_window(app: &AppWindow, state: &ViewState) {
 
 /// Write the Custom inputs once when the panel opens (or reopens via Try
 /// harder…), never on every pump tick.
+/// Display a byte count with a decimal unit, matching the recommendation text.
+/// `parse_target` keeps the frozen contract; Compress composes a bare byte
+/// count from this value and the selected unit before calling it.
+fn target_display(bytes: u64) -> (String, &'static str) {
+    if bytes >= 1_000_000 {
+        (format!("{:.3}", bytes as f64 / 1_000_000.0), "MB")
+    } else if bytes >= 1_000 {
+        (format!("{:.1}", bytes as f64 / 1_000.0), "KB")
+    } else {
+        (bytes.to_string(), "B")
+    }
+}
+
+fn unit_multiplier(unit: &str) -> u64 {
+    match unit {
+        "KB" => 1_000,
+        "MB" => 1_000_000,
+        _ => 1,
+    }
+}
+
+/// Parse a plain number in the selected unit into bytes. Returns `None` when
+/// the field already carries its own suffix, so the caller can fall back to
+/// the frozen `parse_target` form.
+fn numeric_bytes(text: &str, multiplier: u64) -> Option<u64> {
+    let plain = text.trim().replace(',', ".");
+    if plain.is_empty() {
+        return None;
+    }
+    let (whole, frac) = plain.split_once('.').unwrap_or((&plain, ""));
+    if !whole.is_empty() && !whole.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !frac.is_empty() && !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let base = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u64>().ok()?
+    };
+    let mut value = base.checked_mul(multiplier)?;
+    if !frac.is_empty() {
+        let keep = frac.len().min(18);
+        let digits = frac[..keep].parse::<u128>().ok()?;
+        let scale = 10u128.pow(keep as u32);
+        let extra = (digits * multiplier as u128 + scale / 2) / scale;
+        value = value.checked_add(extra as u64)?;
+    }
+    Some(value)
+}
+
 fn bind_custom_inputs(app: &AppWindow, state: &ViewState, config: &Config) {
-    // A bare byte count round-trips exactly through parse_target; the
-    // one-decimal KB/MB label would silently change the target on Compress.
-    app.set_target_text(state.target_bytes.to_string().into());
+    let (value, unit) = target_display(state.target_bytes);
+    app.set_target_text(value.into());
+    app.set_unit_text(unit.into());
     app.set_policy_text(policy_label(&config.policy).into());
     app.set_allow_lower(state.allow_lower);
 }
@@ -121,6 +220,7 @@ fn start_job(
         view.files.clear();
         view.warning = None;
         view.unreachable_text = None;
+        view.suggested_target = None;
         view.stage = None;
         view.try_harder = false;
         view.stopping = false;
@@ -157,6 +257,40 @@ fn target_for_view(launch: &Launch, config: &Config) -> u64 {
         Launch::Request(request) => request.target_bytes,
         Launch::Preset { target, .. } => *target,
     }
+}
+
+/// Deterministic 0..1 fill from completed files plus the current file's stage.
+/// No animation: the bar only advances when the engine reports real progress.
+fn progress_value(state: &ViewState) -> f64 {
+    if state.files.is_empty() {
+        return 0.0;
+    }
+    if state.result.is_some() || state.try_harder || state.suggested_target.is_some() {
+        return 1.0;
+    }
+    let total = state
+        .files
+        .first()
+        .map(|file| file.total)
+        .unwrap_or(1)
+        .max(1) as f64;
+    let done = state
+        .files
+        .iter()
+        .filter(|file| file.status.is_some())
+        .count() as f64;
+    let current = state.files.iter().rev().any(|file| file.status.is_none());
+    let within = match (current, state.stage) {
+        (true, Some(stage)) => match stage {
+            StageName::Analysing => 0.12,
+            StageName::Searching => 0.45,
+            StageName::Encoding => 0.75,
+            StageName::Verifying => 0.92,
+        },
+        (true, None) => 0.04,
+        (false, _) => 1.0,
+    };
+    ((done + within) / total).clamp(0.0, 1.0)
 }
 
 fn stage_label(stage: StageName) -> &'static str {
@@ -236,6 +370,11 @@ fn main() {
 
     let mut view = state::initial_view(&launch);
     view.target_bytes = target_for_view(&launch, &config.borrow());
+    view.selected_name = paths
+        .borrow()
+        .first()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
     if let Launch::Custom { allow_lower, .. } = &launch {
         view.allow_lower = *allow_lower;
     }
@@ -412,7 +551,9 @@ fn main() {
         if let Some(app) = harder_app.upgrade() {
             // A bare byte count is a parse_target size form and round-trips
             // exactly, unlike the decimal label used for the initial prefill.
-            app.set_target_text(view.target_bytes.to_string().into());
+            let (value, unit) = target_display(view.target_bytes);
+            app.set_target_text(value.into());
+            app.set_unit_text(unit.into());
             app.set_allow_lower(true);
             app.set_custom_visible(true);
         }
@@ -424,6 +565,52 @@ fn main() {
         ui.view.try_harder = false;
         // §7.4: open Custom and wait for Compress; this callback never starts
         // a job. Compress applies the same Launch::Custom mapping.
+    });
+
+    // Accept the measured suggestion as an ordinary Custom retry at acceptable
+    // quality. "Try harder…" remains the separate lower-quality path.
+    let suggest_app = app.as_weak();
+    let suggest_ui = ui_state.clone();
+    app.on_use_suggestion_requested(move || {
+        let Some(target) = suggest_ui.borrow().view.suggested_target else {
+            return;
+        };
+        if let Some(app) = suggest_app.upgrade() {
+            let (value, unit) = target_display(target);
+            app.set_target_text(value.into());
+            app.set_unit_text(unit.into());
+            app.set_allow_lower(false);
+            app.set_custom_visible(true);
+        }
+        let mut ui = suggest_ui.borrow_mut();
+        ui.view.target_bytes = target;
+        ui.view.allow_lower = false;
+        ui.view.custom_visible = true;
+        ui.view.try_harder = false;
+        // Clearing the source also hides the row on the next pump tick.
+        ui.view.suggested_target = None;
+    });
+
+    // Switching units converts the visible number instead of the underlying
+    // target; Compress still decides the exact byte count.
+    let unit_app = app.as_weak();
+    app.on_unit_requested(move |unit| {
+        let Some(app) = unit_app.upgrade() else {
+            return;
+        };
+        let unit = unit.to_string();
+        let old_unit: String = app.get_unit_text().into();
+        let value: String = app.get_target_text().into();
+        if let Some(bytes) = numeric_bytes(&value, unit_multiplier(&old_unit)) {
+            let converted = bytes as f64 / unit_multiplier(&unit) as f64;
+            app.set_target_text(
+                format!("{converted:.4}")
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .into(),
+            );
+        }
+        app.set_unit_text(unit.into());
     });
 
     let compress_app = app.as_weak();
@@ -438,7 +625,13 @@ fn main() {
         let Some(app) = compress_app.upgrade() else {
             return;
         };
-        let raw_target: String = app.get_target_text().into();
+        let raw_value: String = app.get_target_text().into();
+        let unit: String = app.get_unit_text().into();
+        // A plain number is interpreted in the selected decimal unit; a value
+        // that already carries a suffix still goes through parse_target as-is.
+        let raw_target = numeric_bytes(&raw_value, unit_multiplier(&unit))
+            .map(|bytes| bytes.to_string())
+            .unwrap_or(raw_value);
         let target = match parse_target(&raw_target) {
             Ok(target) => target,
             Err(err) => {
@@ -566,5 +759,53 @@ mod tests {
     fn custom_request_prefills_its_target() {
         let config = Config::default();
         assert_eq!(target_for_view(&custom_request(true), &config), 1_048_576);
+    }
+
+    #[test]
+    fn progress_advances_only_on_reported_stages() {
+        let mut view = ViewState::default();
+        view.files.push(state::FileView {
+            index: 0,
+            total: 1,
+            name: "a.pdf".into(),
+            status: None,
+        });
+        assert_eq!(progress_value(&view), 0.04);
+        for (stage, expected) in [
+            (StageName::Analysing, 0.12),
+            (StageName::Searching, 0.45),
+            (StageName::Encoding, 0.75),
+            (StageName::Verifying, 0.92),
+        ] {
+            view.stage = Some(stage);
+            assert_eq!(progress_value(&view), expected);
+        }
+        view.result = Some(state::ResultView {
+            reached_all: true,
+            summary: "Compressed 1 of 1 files.".into(),
+            auto_close: true,
+        });
+        assert_eq!(progress_value(&view), 1.0);
+    }
+
+    #[test]
+    fn unit_selector_round_trips_through_parse_target() {
+        for bytes in [10_000u64, 512_000, 1_048_576, 2_097_152, 94_371_840] {
+            let (value, unit) = target_display(bytes);
+            let composed = numeric_bytes(&value, unit_multiplier(unit))
+                .expect("displayed value must parse")
+                .to_string();
+            let parsed = parse_target(&composed).expect("frozen parser must accept composed text");
+            assert!(
+                parsed.abs_diff(bytes) <= bytes / 1000 + 1,
+                "{bytes} -> {parsed}"
+            );
+        }
+        assert_eq!(numeric_bytes("40", 1_000_000), Some(40_000_000));
+        assert_eq!(numeric_bytes("1,5", 1_000_000), Some(1_500_000));
+        assert_eq!(numeric_bytes("512", 1_000), Some(512_000));
+        assert_eq!(numeric_bytes("", 1_000), None);
+        // A value that already carries a suffix is left to parse_target.
+        assert_eq!(numeric_bytes("1 MB", 1_000), None);
     }
 }
