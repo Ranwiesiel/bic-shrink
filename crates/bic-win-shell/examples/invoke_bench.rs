@@ -10,9 +10,9 @@
 //! `spawn_gui` path. To keep the run self-contained, the harness stages a copy
 //! of **itself** as `<module-dir>\bic-gui.exe`; that child sees
 //! `BIC_INVOKE_BENCH_CHILD` in its inherited environment and exits at once,
-//! so no compression job runs and no child processes linger. Process creation
-//! is still real, so the measured hot path (COM path collection, request JSON
-//! write, `CreateProcessW`) is the production one.
+//! so no compression job runs and no child processes linger. Request writing
+//! and process creation are still real and run on the production worker; the
+//! timed `Invoke` path is COM path collection only.
 
 use std::ffi::c_void;
 use std::fs;
@@ -97,6 +97,10 @@ fn main() {
     );
     println!("wrote {}", report_path.display());
 
+    // The production Invoke defers CreateProcessW to a worker. Wait for the
+    // queued spawns before removing the staged stub so no worker launches a
+    // deleted executable and the measurement stays self-contained.
+    bic_win_shell::spawn::wait_for_pending_spawns();
     cleanup(&sources, &gui);
 }
 
@@ -222,7 +226,7 @@ fn render(samples: &[u64], p50: u64, p95: u64, pass: bool, gui: &Path) -> String
     out.push_str(&format!("- `IExplorerCommand::Invoke` is called {INVOKE_CALLS} times on the production `ExplorerCommand` (`bic.to1mb`, dev CLSID); each call is timed with `Instant`.\n"));
     out.push_str("- **Every call is asserted to return `S_OK`**; a failure aborts the harness, it is never dropped as a sample.\n");
     out.push_str("- p50/p95 are nearest-rank percentiles (`ceil(p*n) - 1`) over sorted per-call microseconds.\n");
-    out.push_str("- The GUI launch is the real `CreateProcessW` spawn path. The harness stages a copy of itself as `bic-gui.exe` in the example's module directory and sets an inherited env var so the child exits immediately: **no engine job runs and no child processes linger**, but process creation is real.\n");
+    out.push_str("- Request writing and the real `CreateProcessW` run on the production deferred-spawn worker, so the timed `Invoke` path is COM path collection alone. The harness stages a copy of itself as `bic-gui.exe` in the example's module directory and sets an inherited env var so the child exits immediately: **no engine job runs and no child processes linger**. It waits for queued spawns before cleanup.\n");
     out.push_str("- Request files are written to `%TEMP%` by the production path, then removed by the harness; the staged stub and the 500 source files are also removed. No residue is left behind.\n");
     out.push_str("- Measurement only: the 5 ms target is recorded, not silently retargeted. A p50 at or above target is escalated in the SDD ledger.\n\n");
     out.push_str("## Environment\n\n");

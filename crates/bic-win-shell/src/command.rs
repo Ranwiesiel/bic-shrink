@@ -96,16 +96,14 @@ impl IExplorerCommand_Impl for ExplorerCommand_Impl {
             paths,
             show_custom_ui: verb.show_custom_ui,
         };
-        let file = crate::paths::write_request(&std::env::temp_dir(), &request)?;
         let exe = crate::module_dir().join("bic-gui.exe");
 
-        match crate::spawn::spawn_gui(&exe, &file, true) {
-            Ok(()) => Ok(()),
-            Err(error) if crate::spawn::should_retry_without_breakaway(&error) => {
-                crate::spawn::spawn_gui(&exe, &file, false)
-            }
-            Err(error) => Err(error),
-        }
+        // Request writing and a real CreateProcessW dominate Invoke latency.
+        // Neither needs the shell apartment, so queue both on a worker and let
+        // the shell callback return as soon as the paths are collected. The
+        // worker holds a server lock until the GUI has been launched.
+        crate::spawn::spawn_request_deferred(exe, request);
+        Ok(())
     }
 
     fn GetFlags(&self) -> Result<u32> {
@@ -209,6 +207,9 @@ mod tests {
         let command: IExplorerCommand =
             ComObject::new(ExplorerCommand::new(VerbKey::To1Mb, DEV_CLSID)).into_interface();
         let _ = unsafe { command.Invoke(&array, None::<&IBindCtx>) };
+        // The GUI launch is deferred; wait for the worker before inspecting
+        // the command line or removing the request file.
+        crate::spawn::wait_for_pending_spawns();
 
         let after = crate::paths::test_support::request_files();
         let created: Vec<_> = after.difference(&before).collect();
