@@ -25,6 +25,14 @@ dms ipc call plugins reload bicShrink
 absolute path in the `bic binary` setting. The same value is used for execution.
 Without a working binary the shell blocks activation and shows the install hint.
 
+**DMS version note:** developed and verified against DMS 2.1.2 (`dux-shell
+2.1.2-1`). That build does not expose a root-level `pillDropAction` property on
+`PluginComponent` — assigning it produces
+`Cannot assign to non-existent property "pillDropAction"` and the plugin fails to
+load. `BarWidget.qml` therefore supplies its own pill with a QtQuick `DropArea`.
+Upstream DMS master does expose `pillDropAction`; a future release can simplify
+the widget back to the default pill when that API reaches a stable release.
+
 ## Usage
 
 ### Launcher
