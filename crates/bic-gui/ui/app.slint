@@ -1,0 +1,451 @@
+import "../assets/NotoSans-Regular.ttf";
+
+// A small utility that appears at the edge of the desktop: calm, precise,
+// instrument-like. One accent, one surface, no decorative motion.
+global Palette {
+    in-out property <color> base: #f5f7f8;
+    in-out property <color> surface: #ffffff;
+    in-out property <color> ink: #16232e;
+    in-out property <color> muted: #5d6e7a;
+    in-out property <color> accent: #0f766e;
+    in-out property <color> accent-soft: #dcefeb;
+    in-out property <color> line: #dde4e7;
+    in-out property <color> warn: #a23e2e;
+    in-out property <color> warn-soft: #fbe9e5;
+    in-out property <color> quiet: #eef2f4;
+}
+
+// Flat, self-contained control: the standard Button style ignores the palette
+// and, in the software renderer, drops sibling buttons in a row.
+component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    in property <length> button-min-width: 88px;
+    callback clicked();
+
+    height: 30px;
+    min-width: root.button-min-width;
+    border-radius: 6px;
+    opacity: root.enabled ? 1 : 0.45;
+    background: !root.enabled ? Palette.quiet
+        : root.primary ? Palette.accent
+        : root.selected ? Palette.accent-soft
+        : Palette.quiet;
+
+    Text {
+        text: root.label;
+        font-family: "Noto Sans";
+        font-size: 12px;
+        color: root.primary ? Palette.surface
+            : root.selected ? Palette.accent
+            : Palette.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> label;
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+
+    height: 22px;
+    opacity: root.enabled ? 1 : 0.5;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-width: 1px;
+            border-color: root.checked ? Palette.accent : Palette.line;
+            border-radius: 4px;
+            background: root.checked ? Palette.accent : Palette.surface;
+            Text {
+                text: root.checked ? "✓" : "";
+                font-family: "Noto Sans";
+                font-size: 11px;
+                color: Palette.surface;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.label;
+            font-family: "Noto Sans";
+            font-size: 12px;
+            color: Palette.ink;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { root.checked = !root.checked; }
+    }
+}
+
+export component AppWindow inherits Window {
+    // Spec §9.1 / design §6 pin the unattended skeleton at ~420x180. Only the
+    // interactive Custom panel, the Try harder row and the suggestion row
+    // need the taller surface; the preset/request path stays compact from the
+    // first frame.
+    width: 420px;
+    height: root.custom-visible ? 310px
+        : root.try-harder-visible || root.suggestion-visible ? 230px : 180px;
+    title: "Built-in Compress";
+    default-font-family: "Noto Sans";
+
+    in-out property <string> file-name: "";
+    in-out property <string> stage-text: "Starting…";
+    in-out property <string> warning-text: "";
+    in-out property <bool> try-harder-visible: false;
+    in-out property <bool> custom-visible: false;
+    in-out property <bool> stopping: false;
+    in-out property <string> target-text: "1 MB";
+    in-out property <string> policy-text: "auto";
+    in-out property <bool> allow-lower: false;
+    in-out property <string> result-text: "";
+    in-out property <bool> show-folder-visible: false;
+    in-out property <string> file-info-text: "";
+    in-out property <float> progress: 0;
+    in-out property <string> progress-text: "";
+    in-out property <string> file-count-text: "";
+    in-out property <string> unit-text: "MB";
+    in-out property <string> suggestion-text: "";
+    in-out property <bool> suggestion-visible: false;
+
+    callback cancel-requested();
+    callback try-harder-requested();
+    callback compress-requested();
+    callback show-in-folder-requested();
+    callback use-suggestion-requested();
+    callback unit-requested(string);
+    callback add-files-requested();
+
+    background: Palette.base;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 0px;
+
+        // Header: a monogram badge is the one memorable mark; everything else
+        // around it stays quiet.
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 9px;
+                background: Palette.accent;
+                Text {
+                    text: "b";
+                    font-family: "Noto Sans";
+                    font-size: 19px;
+                    font-weight: FontWeight.bold;
+                    color: Palette.surface;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalLayout {
+                spacing: 1px;
+                Text {
+                    text: "Built-in Compress";
+                    font-family: "Noto Sans";
+                    font-size: 15px;
+                    font-weight: FontWeight.bold;
+                    color: Palette.ink;
+                }
+                Text {
+                    text: root.file-name;
+                    font-family: "Noto Sans";
+                    font-size: 11px;
+                    color: Palette.muted;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.line; }
+
+        VerticalLayout {
+            padding-top: 11px;
+            spacing: 8px;
+
+            // Stage row: the dot carries state without animation.
+            HorizontalLayout {
+                spacing: 7px;
+                Rectangle {
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 3.5px;
+                    background: root.stopping ? Palette.warn : Palette.accent;
+                }
+                Text {
+                    text: root.stopping ? "Stopping…" : root.stage-text;
+                    font-family: "Noto Sans";
+                    font-size: 12px;
+                    color: Palette.ink;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.file-count-text;
+                    font-family: "Noto Sans";
+                    font-size: 10px;
+                    color: Palette.muted;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.progress-text;
+                    font-family: "Noto Sans";
+                    font-size: 11px;
+                    font-weight: FontWeight.bold;
+                    color: Palette.accent;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Real progress: Rust clamps 0..1 from file index and stage.
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Palette.line;
+                clip: true;
+                Rectangle {
+                    width: root.progress * parent.width;
+                    height: 100%;
+                    border-radius: 3px;
+                    background: Palette.accent;
+                }
+            }
+
+            if root.warning-text != "": Rectangle {
+                height: 26px;
+                border-radius: 6px;
+                background: Palette.warn-soft;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.warning-text;
+                        font-family: "Noto Sans";
+                        font-size: 11px;
+                        color: Palette.warn;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if root.result-text != "": Rectangle {
+                height: 28px;
+                border-radius: 6px;
+                background: root.suggestion-visible ? Palette.accent-soft : Palette.quiet;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    Text {
+                        text: root.result-text;
+                        font-family: "Noto Sans";
+                        font-size: 11px;
+                        color: Palette.ink;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Custom mode: all three inputs stay user-owned between Compress
+            // clicks. One grouped surface instead of loose controls.
+            if root.custom-visible: Rectangle {
+                background: Palette.surface;
+                border-width: 1px;
+                border-color: Palette.line;
+                border-radius: 8px;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 9px;
+
+                    // Read-only description of the current selection, filled
+                    // by a background probe so a large PDF never blocks UI.
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 6px;
+                        background: Palette.quiet;
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            Text {
+                                text: root.file-info-text;
+                                font-family: "Noto Sans";
+                                font-size: 11px;
+                                color: Palette.muted;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Target size";
+                            font-family: "Noto Sans";
+                            font-size: 12px;
+                            color: Palette.muted;
+                            width: 78px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 30px;
+                            border-width: 1px;
+                            border-color: Palette.line;
+                            border-radius: 6px;
+                            background: Palette.surface;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                TextInput {
+                                    text <=> root.target-text;
+                                    font-family: "Noto Sans";
+                                    font-size: 12px;
+                                    color: Palette.ink;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            ActionButton {
+                                label: "B";
+                                button-min-width: 38px;
+                                selected: root.unit-text == "B";
+                                clicked => { root.unit-requested("B"); }
+                            }
+                            ActionButton {
+                                label: "KB";
+                                button-min-width: 42px;
+                                selected: root.unit-text == "KB";
+                                clicked => { root.unit-requested("KB"); }
+                            }
+                            ActionButton {
+                                label: "MB";
+                                button-min-width: 42px;
+                                selected: root.unit-text == "MB";
+                                clicked => { root.unit-requested("MB"); }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Policy";
+                            font-family: "Noto Sans";
+                            font-size: 12px;
+                            color: Palette.muted;
+                            width: 78px;
+                            vertical-alignment: center;
+                        }
+                        ActionButton {
+                            label: "Auto";
+                            selected: root.policy-text == "auto";
+                            clicked => { root.policy-text = "auto"; }
+                        }
+                        ActionButton {
+                            label: "Document";
+                            selected: root.policy-text == "document";
+                            clicked => { root.policy-text = "document"; }
+                        }
+                        ActionButton {
+                            label: "Photo";
+                            selected: root.policy-text == "photo";
+                            clicked => { root.policy-text = "photo"; }
+                        }
+                    }
+
+                    ToggleRow {
+                        label: "Allow lower quality if needed";
+                        checked <=> root.allow-lower;
+                        enabled: !root.stopping;
+                    }
+
+                    Text {
+                        text: "Large PDFs may not reach very small targets. If so, you'll see the closest achievable size.";
+                        font-family: "Noto Sans";
+                        font-size: 10px;
+                        color: Palette.muted;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ActionButton {
+                            label: "Compress";
+                            primary: true;
+                            enabled: !root.stopping;
+                            clicked => { root.compress-requested(); }
+                        }
+                        ActionButton {
+                            label: "Add files…";
+                            button-min-width: 92px;
+                            enabled: !root.stopping;
+                            clicked => { root.add-files-requested(); }
+                        }
+                        ActionButton {
+                            label: "Cancel";
+                            enabled: !root.stopping;
+                            clicked => { root.cancel-requested(); }
+                        }
+                    }
+                }
+            }
+
+            // A job is running: no Custom panel and no result row yet. Keep
+            // cooperative Cancel reachable mid-job.
+            if !root.custom-visible && !root.try-harder-visible && !root.suggestion-visible && !root.show-folder-visible: HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    label: "Cancel";
+                    enabled: !root.stopping;
+                    clicked => { root.cancel-requested(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            // §7.4 unreachable result: closest-achievable text is in
+            // result-text; the measured minimum becomes a usable next target.
+            if root.try-harder-visible || root.suggestion-visible: HorizontalLayout {
+                spacing: 8px;
+                if root.suggestion-visible: ActionButton {
+                    label: root.suggestion-text;
+                    primary: true;
+                    clicked => { root.use-suggestion-requested(); }
+                }
+                if root.try-harder-visible: ActionButton {
+                    label: "Try harder…";
+                    clicked => { root.try-harder-requested(); }
+                }
+                ActionButton {
+                    label: "Cancel";
+                    clicked => { root.cancel-requested(); }
+                }
+            }
+
+            if root.show-folder-visible && !root.try-harder-visible && !root.suggestion-visible: ActionButton {
+                label: "Show in folder";
+                primary: true;
+                clicked => { root.show-in-folder-requested(); }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}

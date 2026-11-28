@@ -1,0 +1,10 @@
+# Review routing for the M1 GUI work.
+#
+# @RonggoW owns the repository by default.
+* @RonggoW
+
+# Joint ownership: changes under crates/bic-core/** and crates/bic-ipc/**
+# additionally require approval from a second joint owner (the Linux side).
+# That owner's GitHub handle is not known yet. Add the two path rules with
+# their handle as soon as their identity is available; until then, obtain and
+# record the second approval manually before merging either path.

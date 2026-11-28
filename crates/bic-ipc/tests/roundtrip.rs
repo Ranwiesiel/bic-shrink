@@ -1,5 +1,16 @@
 use bic_ipc::*;
 
+/// The frozen §8.1 request literal, shared by the snake_case and legacy-default
+/// assertions so the two tests cannot drift apart.
+const SPEC_8_1_REQUEST: &str = r#"{
+  "schema": 1,
+  "action": "preset",
+  "target_bytes": 512000,
+  "policy": "auto",
+  "paths": ["C:\\Users\\me\\transcript.pdf"],
+  "origin": "win-shell"
+}"#;
+
 #[test]
 fn request_roundtrips_through_json() {
     let r = Request {
@@ -9,6 +20,7 @@ fn request_roundtrips_through_json() {
         policy: PolicyChoice::Auto,
         origin: Origin::WinShell,
         paths: vec!["C:\\Users\\me\\transcript.pdf".into()],
+        show_custom_ui: false,
     };
     let json = serde_json::to_string(&r).unwrap();
     assert!(json.contains("\"action\":\"preset\""));
@@ -61,16 +73,7 @@ fn report_roundtrips_with_warnings() {
 /// `rename_all`, so parse the hand-written JSON verbatim.
 #[test]
 fn spec_8_1_request_literal_uses_snake_case() {
-    let literal = r#"{
-  "schema": 1,
-  "action": "preset",
-  "target_bytes": 512000,
-  "policy": "auto",
-  "paths": ["C:\\Users\\me\\transcript.pdf"],
-  "origin": "win-shell"
-}"#;
-
-    let r: Request = serde_json::from_str(literal).expect("spec §8.1 JSON must parse");
+    let r: Request = serde_json::from_str(SPEC_8_1_REQUEST).expect("spec §8.1 JSON must parse");
     assert_eq!(r.schema, SCHEMA);
     assert_eq!(r.action, Action::Preset);
     assert_eq!(r.policy, PolicyChoice::Auto);
@@ -85,6 +88,28 @@ fn spec_8_1_request_literal_uses_snake_case() {
     assert!(emitted.contains("\"action\":\"preset\""));
     assert!(emitted.contains("\"origin\":\"win-shell\""));
     assert_eq!(serde_json::from_str::<Request>(&emitted).unwrap(), r);
+}
+
+/// R5 adds `show_custom_ui` additively: the frozen §8.1 literal (which has no
+/// such key) must still parse and default to `false`, and an explicit `true`
+/// must round-trip.
+#[test]
+fn missing_field_defaults_false() {
+    let r: Request =
+        serde_json::from_str(SPEC_8_1_REQUEST).expect("legacy request must still parse");
+    assert!(!r.show_custom_ui, "missing field must default to false");
+
+    let with = r#"{
+  "schema": 1,
+  "action": "preset",
+  "target_bytes": 512000,
+  "policy": "auto",
+  "paths": ["C:\\Users\\me\\transcript.pdf"],
+  "origin": "win-shell",
+  "show_custom_ui": true
+}"#;
+    let r: Request = serde_json::from_str(with).expect("flagged request must parse");
+    assert!(r.show_custom_ui, "explicit true must deserialize as true");
 }
 
 #[test]
