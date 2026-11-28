@@ -275,7 +275,7 @@ git commit -m "feat(m3b): add dev signing, sparse registration, and Inno Setup i
 
 **Interfaces:**
 - Consumes: `Invoke`/`collect_paths` (Task 4), existing `cargo xtask bench-cold-start`, all rulings in the spec.
-- Produces: `cargo run -p bic-win-shell --example invoke_bench --release` writing the invoke benchmark doc; A/B doc with control vs M3b deltas; VM checklist with explicit M3a supersession; preserved ledger.
+- Produces: `cargo run -p bic-win-shell --example invoke_bench --release --features win-shell` writing the invoke benchmark doc; A/B doc with control vs M3b deltas; VM checklist with explicit M3a supersession; preserved ledger.
 
 - [ ] **Step 1: Write the failing tests / harness**
 
@@ -283,7 +283,7 @@ Create `invoke_bench.rs`: build a real `IShellItemArray` with 500 temp paths, ca
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: pinned-prefix `cargo run -p bic-win-shell --example invoke_bench --release`
+Run: pinned-prefix `cargo run -p bic-win-shell --example invoke_bench --release --features win-shell`
 Expected: FAIL — harness absent or failing assertion.
 
 - [ ] **Step 3: Implement the harness and record evidence**

@@ -2,7 +2,7 @@
 
 Generated: 2026-11-27T06:12:52Z (UTC)
 
-Command: `cargo run -p bic-win-shell --example invoke_bench --release`
+Command: `cargo run -p bic-win-shell --example invoke_bench --release --features win-shell`
 
 ## Method
 
