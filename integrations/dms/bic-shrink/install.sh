@@ -7,6 +7,11 @@ data_root=${XDG_DATA_HOME:-$HOME/.local/share}
 target=$config_root/dms/plugins/bicShrink
 apps_target=$data_root/applications
 
+if ! command -v python3 >/dev/null 2>&1; then
+    printf 'error: python3 is required by the installer and the plugin\n' >&2
+    exit 1
+fi
+
 files="plugin.json Launcher.qml Settings.qml StartupCheck.qml parser.js engine.js BarWidget.qml Daemon.qml"
 
 for file in $files; do
@@ -48,11 +53,27 @@ cp "$script_dir/open-with.py" "$target/open-with.py"
 chmod +x "$target/open-with.py"
 
 mkdir -p "$apps_target"
-# Escape sed replacement metacharacters and the double quote that delimits the
-# Exec value, so home directories containing spaces, # or " still work.
-escaped_target=$(printf '%s\n' "$target" | sed 's/[&/#"\\]/\\&/g')
+# Substitute with Python, which replaces literally. sed cannot do this safely:
+# its replacement layer consumes the backslashes required by the double-quoted
+# Desktop Exec values and Python string literals.
+plugin_dir=$(python3 - "$target" <<'PY'
+import sys
+print(sys.argv[1].replace("\\", "\\\\").replace('"', '\\"'))
+PY
+)
+substitute_placeholder() {
+    python3 - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+placeholder, value, src, dst = sys.argv[1:5]
+with open(src, encoding="utf-8") as f:
+    text = f.read()
+with open(dst, "w", encoding="utf-8") as f:
+    f.write(text.replace(placeholder, value))
+PY
+}
 for df in $desktop_files; do
-    sed "s#@PLUGIN_DIR@#$escaped_target#g" "$script_dir/desktop/$df" > "$apps_target/$df"
+    substitute_placeholder '@PLUGIN_DIR@' "$plugin_dir" \
+        "$script_dir/desktop/$df" "$apps_target/$df"
 done
 
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -61,8 +82,8 @@ fi
 
 service_menu_target=$data_root/kio/servicemenus
 mkdir -p "$service_menu_target"
-sed "s#@PLUGIN_DIR@#$escaped_target#g" \
-    "$script_dir/dolphin/bic-compress.desktop" > \
+substitute_placeholder '@PLUGIN_DIR@' "$plugin_dir" \
+    "$script_dir/dolphin/bic-compress.desktop" \
     "$service_menu_target/bic-compress.desktop"
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
     kbuildsycoca6 >/dev/null 2>&1 || true
@@ -70,8 +91,8 @@ fi
 
 nautilus_target=$data_root/nautilus-python/extensions
 mkdir -p "$nautilus_target"
-sed "s#@WRAPPER@#$escaped_target/open-with.py#g" \
-    "$script_dir/nautilus/bic_compress.py" > \
+substitute_placeholder '@WRAPPER@' "$plugin_dir/open-with.py" \
+    "$script_dir/nautilus/bic_compress.py" \
     "$nautilus_target/bic_compress.py"
 printf 'Restart Nautilus to load the extension: nautilus -q\n'
 
