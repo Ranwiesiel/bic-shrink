@@ -2,3 +2,5 @@
 
 .worktrees/
 .superpowers/
+__pycache__/
+*.pyc

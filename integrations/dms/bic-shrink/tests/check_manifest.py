@@ -25,6 +25,16 @@ for name in ("bic-compress-500k.desktop", "bic-compress-1m.desktop", "bic-compre
     assert 'Exec="@PLUGIN_DIR@/open-with.py"' in text and "%F" in text, name
     assert "MimeType=" in text and "application/pdf" in text, name
     assert "Terminal=false" in text, name
+svc = root / "dolphin" / "bic-compress.desktop"
+text = svc.read_text()
+assert "ServiceTypes=KonqPopupMenu/Plugin" in text, svc
+assert "X-KDE-Submenu=Compress with Built-in" in text, svc
+assert "Actions=to500k;to1m;to2m;" in text, svc
+for action in ("to500k", "to1m", "to2m"):
+    assert f"[Desktop Action {action}]" in text, action
+assert 'Exec="@PLUGIN_DIR@/open-with.py"' in text and "%F" in text, svc
+
 installer = (root / "install.sh").read_text()
 assert "bic-compress-500k.desktop" in installer, installer
+assert "kbuildsycoca6" in installer, installer
 print("manifest ok")
