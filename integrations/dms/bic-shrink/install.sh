@@ -38,9 +38,9 @@ cp "$script_dir/open-with.py" "$target/open-with.py"
 chmod +x "$target/open-with.py"
 
 mkdir -p "$apps_target"
-escaped_target=$(printf '%s\n' "$target" | sed 's/[&/\]/\\&/g')
+escaped_target=$(printf '%s\n' "$target" | sed 's/[&/#\\]/\\&/g')
 for df in $desktop_files; do
-    sed "s#Exec=.*open-with.py#Exec=$escaped_target/open-with.py#" "$script_dir/desktop/$df" > "$apps_target/$df"
+    sed "s#@PLUGIN_DIR@#$escaped_target#g" "$script_dir/desktop/$df" > "$apps_target/$df"
 done
 
 if command -v update-desktop-database >/dev/null 2>&1; then

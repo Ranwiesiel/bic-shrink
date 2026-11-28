@@ -58,6 +58,18 @@ TestCase {
         verify(Parser.warningText("signature_invalidated").indexOf("signed") >= 0);
     }
 
+    function test_report_warnings_aggregate_all_files() {
+        var report = {files: [
+            {warnings: ["signature_invalidated"]},
+            {warnings: ["encrypted", "signature_invalidated"]},
+            {warnings: []}
+        ]};
+        var w = Parser.reportWarnings(report);
+        compare(w.length, 2);
+        compare(w[0], "signature_invalidated");
+        compare(w[1], "encrypted");
+    }
+
     function test_unreachable_report_is_not_success() {
         var r = Parser.formatReport({files: [{min_achievable_bytes: 610000}]}, 4);
         compare(r.title, "Target unreachable");

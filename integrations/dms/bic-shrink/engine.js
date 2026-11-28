@@ -3,7 +3,20 @@
 // are delegated to the host adapter object.
 
 function createEngine(host) {
-    var busy = false;
+    // Busy state lives in the host's shared store (PluginGlobalVar), not in this
+    // engine instance: launcher, widget and daemon all create separate engines.
+    var localBusy = false;
+
+    function isBusy() {
+        return host.getBusy ? host.getBusy() === true : localBusy;
+    }
+
+    function setBusy(value) {
+        localBusy = value === true;
+        if (host.setBusy) {
+            host.setBusy(localBusy);
+        }
+    }
 
     function getBinary() {
         return host.getSetting("bicBinary", "bic");
@@ -34,7 +47,7 @@ function createEngine(host) {
         }
 
         host.run(argv, 120000, function (stdout, exitCode) {
-            busy = false;
+            setBusy(false);
             if (host.setPending) {
                 host.setPending(null);
             }
@@ -55,7 +68,7 @@ function createEngine(host) {
     function probeNext(paths, targetBytes, index, accumulatedWarnings) {
         if (index >= paths.length) {
             if (accumulatedWarnings.length > 0) {
-                busy = false;
+                setBusy(false);
                 if (host.setPending) {
                     host.setPending({
                         paths: paths.slice(),
@@ -84,7 +97,7 @@ function createEngine(host) {
 
         host.run(argv, 15000, function (stdout, exitCode) {
             if (exitCode !== 0) {
-                busy = false;
+                setBusy(false);
                 if (host.notify) {
                     if (exitCode === 124) {
                         host.notify("Probe interrupted", "bic probe timed out after 15 seconds.", true);
@@ -103,7 +116,7 @@ function createEngine(host) {
             }
 
             if (!probe) {
-                busy = false;
+                setBusy(false);
                 if (host.notify) {
                     host.notify("Probe failed", "bic probe did not return a readable report.", true);
                 }
@@ -111,7 +124,7 @@ function createEngine(host) {
             }
 
             if (probe.encrypted === true) {
-                busy = false;
+                setBusy(false);
                 if (host.notify) {
                     var encMsg = host.parser && host.parser.warningText
                         ? host.parser.warningText("encrypted")
@@ -135,7 +148,7 @@ function createEngine(host) {
     }
 
     function start(paths, targetBytes) {
-        if (busy) {
+        if (isBusy()) {
             return false;
         }
         if (host.getPending && host.getPending() !== null) {
@@ -145,7 +158,7 @@ function createEngine(host) {
             return false;
         }
 
-        busy = true;
+        setBusy(true);
         probeNext(paths, targetBytes, 0, []);
         return true;
     }
@@ -158,13 +171,13 @@ function createEngine(host) {
         if (host.setPending) {
             host.setPending(null);
         }
-        busy = true;
+        setBusy(true);
         runCompress(pending.paths, pending.targetBytes);
         return true;
     }
 
     function cancel() {
-        busy = false;
+        setBusy(false);
         if (host.setPending) {
             host.setPending(null);
         }
