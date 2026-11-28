@@ -29,6 +29,11 @@ for df in $desktop_files; do
     fi
 done
 
+if [ ! -f "$script_dir/dolphin/bic-compress.desktop" ]; then
+    printf 'error: missing %s\n' "$script_dir/dolphin/bic-compress.desktop" >&2
+    exit 1
+fi
+
 mkdir -p "$target"
 for file in $files; do
     cp "$script_dir/$file" "$target/$file"
@@ -49,8 +54,18 @@ if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$apps_target"
 fi
 
+service_menu_target=$data_root/kio/servicemenus
+mkdir -p "$service_menu_target"
+sed "s#@PLUGIN_DIR@#$escaped_target#g" \
+    "$script_dir/dolphin/bic-compress.desktop" > \
+    "$service_menu_target/bic-compress.desktop"
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 >/dev/null 2>&1 || true
+fi
+
 printf 'Installed bicShrink to %s\n' "$target"
 printf 'Installed desktop entries to %s\n' "$apps_target"
+printf 'Installed Dolphin service menu to %s\n' "$service_menu_target/bic-compress.desktop"
 printf 'Rescan plugins: dms ipc call plugin-scan rescan\n'
 printf 'Enable plugin: dms ipc call plugins enable bicShrink\n'
 printf 'Reload after edits: dms ipc call plugins reload bicShrink\n'

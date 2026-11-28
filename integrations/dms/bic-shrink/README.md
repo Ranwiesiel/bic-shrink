@@ -68,6 +68,10 @@ handles exactly one file.
 
 In addition to launcher typing, Built-in Compress supports zero-typing workflows:
 
+- **Dolphin / KDE context menu**: Right-click a supported file and choose
+  **Compress with Built-in → To 500 KB / 1 MB / 2 MB**. The installer registers a
+  KIO service menu in `~/.local/share/kio/servicemenus/`. This works in KDE
+  applications; Open With remains the cross-file-manager fallback.
 - **Open With entries**: Right-click any supported file (`.pdf`, `.jpg`, `.png`, `.webp`) in your file manager and choose:
   - **Built-in Compress — 500 KB**
   - **Built-in Compress — 1 MB**
