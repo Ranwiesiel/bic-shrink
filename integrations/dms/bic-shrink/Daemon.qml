@@ -38,6 +38,12 @@ PluginComponent {
         setPending: function (val) {
             PluginService.setGlobalVar(root.pluginId, "pendingWarning", val);
         },
+        getBusy: function () {
+            return PluginService.getGlobalVar(root.pluginId, "compressBusy", false) === true;
+        },
+        setBusy: function (val) {
+            PluginService.setGlobalVar(root.pluginId, "compressBusy", val === true);
+        },
         onResult: function (report, exitCode) {
             var line = Parser.formatReport(report, exitCode);
             var message = line.message;

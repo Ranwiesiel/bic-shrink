@@ -184,8 +184,17 @@ function reportWarnings(report) {
     if (!report || !report.files || report.files.length === 0) {
         return [];
     }
-    var warnings = report.files[0].warnings;
-    return warnings === null || warnings === undefined ? [] : warnings.slice();
+    var all = [];
+    for (var i = 0; i < report.files.length; i++) {
+        var warnings = report.files[i] ? report.files[i].warnings : null;
+        if (warnings === null || warnings === undefined)
+            continue;
+        for (var w = 0; w < warnings.length; w++) {
+            if (all.indexOf(warnings[w]) === -1)
+                all.push(warnings[w]);
+        }
+    }
+    return all;
 }
 
 function warningText(warning) {

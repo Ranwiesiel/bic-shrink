@@ -22,19 +22,19 @@ QtObject {
     property string policy: "auto"
     property bool allowLowerQuality: false
 
-    property var pendingWarning: pendingWarningVar.value ?? null
     property var confirmedWarnings: []
 
     signal itemsChanged
 
-    property PluginGlobalVar pendingWarningVar: PluginGlobalVar {
-        varName: "pendingWarning"
-        defaultValue: null
-        onValueChanged: {
-            root.pendingWarning = root.pendingWarningVar.value ?? null;
-            root.itemsChanged();
-            root.requestUpdate();
-        }
+    // Read the shared store directly: a PluginGlobalVar in this surface does not
+    // observe PluginService.setGlobalVar() called by the daemon surface.
+    function pendingWarningValue() {
+        return PluginService.getGlobalVar(root.pluginId, "pendingWarning", null);
+    }
+
+    property PluginGlobalVar compressBusyVar: PluginGlobalVar {
+        varName: "compressBusy"
+        defaultValue: false
     }
 
     readonly property var engine: Engine.createEngine({
@@ -68,10 +68,18 @@ QtObject {
             return defaultValue;
         },
         getPending: function () {
-            return pendingWarningVar.value ?? null;
+            return root.pendingWarningValue();
         },
         setPending: function (val) {
-            pendingWarningVar.set(val);
+            PluginService.setGlobalVar(root.pluginId, "pendingWarning", val);
+            root.itemsChanged();
+            root.requestUpdate();
+        },
+        getBusy: function () {
+            return compressBusyVar.value === true;
+        },
+        setBusy: function (val) {
+            compressBusyVar.set(val === true);
         },
         onResult: function (report, exitCode) {
             if (exitCode === 124) {
@@ -96,14 +104,21 @@ QtObject {
             var line = Parser.formatReport(report, exitCode);
             var warnings = root.unconfirmedWarnings(Parser.reportWarnings(report));
             var message = line.message;
+            var outputs = [];
+            for (var f = 0; f < report.files.length; f++) {
+                var out = report.files[f] ? report.files[f].output : null;
+                if (out !== null && out !== undefined && String(out) !== "")
+                    outputs.push(String(out));
+            }
 
-            if (file.output !== null && file.output !== undefined && String(file.output) !== "")
-                message += " → " + String(file.output);
+            if (outputs.length > 0)
+                message += " → " + outputs.join(", ");
             if (warnings.length > 0)
                 message += " " + root.warningSummary(warnings);
 
             root.lastResult = {
-                output: file.output === null || file.output === undefined ? "" : String(file.output),
+                output: outputs.length > 0 ? outputs[0] : "",
+                outputs: outputs,
                 input: file.input === null || file.input === undefined ? "" : String(file.input),
                 reached: file.reached === true,
                 outBytes: typeof file.out_bytes === "number" ? file.out_bytes : 0
@@ -205,6 +220,7 @@ QtObject {
 
     function queryNeedsHome(query) {
         var text = String(query === null || query === undefined ? "" : query).trim();
+        text = text.replace(/^!?shrink\s+/i, "").trim();
         if (text === "")
             return false;
         var space = text.search(/\s/);
@@ -263,7 +279,7 @@ QtObject {
     }
 
     function pendingWarningItem() {
-        var p = root.pendingWarning;
+        var p = root.pendingWarningValue();
         if (!p || !p.paths || p.paths.length === 0)
             return null;
         var firstPath = p.paths[0];
@@ -277,7 +293,7 @@ QtObject {
     }
 
     function pendingWarningMatches(path) {
-        var p = root.pendingWarning;
+        var p = root.pendingWarningValue();
         return p && p.paths && p.paths.indexOf(path) !== -1;
     }
 
@@ -327,7 +343,7 @@ QtObject {
         }
 
         root.confirmedWarnings = [];
-        root.pendingWarningVar.set(null);
+        PluginService.setGlobalVar(root.pluginId, "pendingWarning", null);
         var started = root.engine.start([parsed.path], parsed.targetBytes);
         if (started) {
             ToastService.showInfo("Compressing", displayName(parsed.path));
@@ -337,7 +353,7 @@ QtObject {
     }
 
     function takeConfirmedWarnings(path) {
-        var p = root.pendingWarning;
+        var p = root.pendingWarningValue();
         if (p && p.paths && p.paths.indexOf(path) !== -1)
             root.confirmedWarnings = (p.warnings || []).slice();
         else

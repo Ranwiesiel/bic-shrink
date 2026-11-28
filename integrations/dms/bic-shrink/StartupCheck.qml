@@ -1,9 +1,13 @@
 import QtQuick
 import qs.Common
+import qs.Services
 
 QtObject {
     function check(done) {
-        Proc.runCommand("bicShrink.depCheck", ["bic", "--version"], function (stdout, exitCode) {
+        var binary = SettingsData.getPluginSetting("bicShrink", "bicBinary", "bic");
+        if (binary === null || binary === undefined || String(binary) === "")
+            binary = "bic";
+        Proc.runCommand("bicShrink.depCheck", [String(binary), "--version"], function (stdout, exitCode) {
             if (exitCode === 0) {
                 done(null);
                 return;

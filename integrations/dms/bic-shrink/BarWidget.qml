@@ -18,9 +18,6 @@ PluginComponent {
     pluginId: "bicShrink"
     pluginService: PluginService
 
-    pillIcon: "compress"
-    pillText: "Shrink"
-
     property int selectedTarget: 512000
     property string lastSummary: ""
 
@@ -48,6 +45,12 @@ PluginComponent {
         defaultValue: null
     }
 
+    PluginGlobalVar {
+        id: compressBusyVar
+        varName: "compressBusy"
+        defaultValue: false
+    }
+
     readonly property var engine: Engine.createEngine({
         pluginId: root.pluginId,
         parser: Parser,
@@ -72,6 +75,12 @@ PluginComponent {
         },
         setPending: function (val) {
             pendingWarningVar.set(val);
+        },
+        getBusy: function () {
+            return compressBusyVar.value === true;
+        },
+        setBusy: function (val) {
+            compressBusyVar.set(val === true);
         },
         onResult: function (report, exitCode) {
             var line = Parser.formatReport(report, exitCode);
@@ -100,7 +109,7 @@ PluginComponent {
         }
     })
 
-    pillDropAction: function (drop) {
+    function handleDrop(drop) {
         if (!drop.hasUrls || !drop.urls || drop.urls.length === 0)
             return;
         var paths = [];
@@ -109,9 +118,45 @@ PluginComponent {
             var clean = decodeURIComponent(uri.replace(/^file:\/\//, ""));
             paths.push(clean);
         }
-        root.engine.start(paths, root.defaultTargetBytes);
+        if (!root.engine.start(paths, root.defaultTargetBytes)) {
+            ToastService.showInfo("Busy", "A compression is already running or awaiting confirmation.");
+            return;
+        }
         drop.acceptProposedAction();
     }
+
+    // This DMS build has no root-level `pillDropAction`; supply a custom pill
+    // with its own DropArea instead of relying on the default pill.
+    horizontalBarPill: Component {
+        Item {
+            implicitWidth: 96
+            implicitHeight: 32
+
+            DropArea {
+                anchors.fill: parent
+                onDropped: drop => root.handleDrop(drop)
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: Theme.spacingXS
+                    DIcon {
+                        name: "compress"
+                        size: 18
+                        color: Theme.primary
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    StyledText {
+                        text: "Shrink"
+                        font.pixelSize: Theme.fontSizeMedium
+                        color: Theme.surfaceText
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+            }
+        }
+    }
+
+    verticalBarPill: horizontalBarPill
 
     popoutWidth: 380
     popoutHeight: 320
