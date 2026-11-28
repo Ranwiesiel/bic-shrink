@@ -1,0 +1,21 @@
+{
+    "id": "bicShrink",
+    "name": "Built-in Compress",
+    "description": "Compress PDFs and images to a target size from the launcher. Runs locally with the bic CLI.",
+    "version": "0.1.0",
+    "author": "Bic-Shrink contributors",
+    "icon": "compress",
+    "type": "composite",
+    "capabilities": ["daemon", "dankbar-widget", "launcher"],
+    "trigger": "!shrink",
+    "components": {
+        "launcher": "./Launcher.qml",
+        "widget": "./BarWidget.qml",
+        "daemon": "./Daemon.qml"
+    },
+    "settings": "./Settings.qml",
+    "startupCheck": "./StartupCheck.qml",
+    "dependencies": ["bic"],
+    "requires_dms": ">=2.1.0",
+    "permissions": ["process", "settings_read", "settings_write"]
+}

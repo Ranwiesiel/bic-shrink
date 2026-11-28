@@ -1,0 +1,20 @@
+[Desktop Entry]
+ServiceTypes=KonqPopupMenu/Plugin
+Type=Service
+Actions=to500k;to1m;to2m;
+X-KDE-Submenu=Compress with Built-in
+X-KDE-Priority=TopLevel
+MimeType=application/pdf;image/jpeg;image/png;image/webp;
+Icon=compress
+
+[Desktop Action to500k]
+Name=To 500 KB
+Exec="@PLUGIN_DIR@/open-with.py" 512000 %F
+
+[Desktop Action to1m]
+Name=To 1 MB
+Exec="@PLUGIN_DIR@/open-with.py" 1048576 %F
+
+[Desktop Action to2m]
+Name=To 2 MB
+Exec="@PLUGIN_DIR@/open-with.py" 2097152 %F
