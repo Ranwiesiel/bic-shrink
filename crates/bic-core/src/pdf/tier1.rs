@@ -9,13 +9,17 @@ use anyhow::Context as _;
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
+use crate::exec::{CancelToken, Cancelled};
 use crate::image::{decode, encode_jpeg, flatten_on_white, resize_rgb, Decoded};
 use crate::pdf::analyse::{flate_inline_data, inline_channels, PdfAnalysis};
 use crate::policy::{Rgb8Image, Subsampling};
 
-/// Hard ceiling on bytes inflated from one untrusted image stream. Normal tier
-/// 1 images are far smaller; the bound stops a zlib bomb from allocating.
-const MAX_SAMPLE_BYTES: usize = 64 * 1024 * 1024;
+/// Hard ceiling on bytes inflated from one untrusted image stream. The bound
+/// stops a zlib bomb from allocating, but must still admit real high-resolution
+/// scans: a 40-megapixel RGB page image needs ~120 MB of samples and is common
+/// in large conference proceedings and scanned books. 256 MB covers those
+/// while capping a hostile stream's allocation at a quarter of a gigabyte.
+const MAX_SAMPLE_BYTES: usize = 256 * 1024 * 1024;
 
 /// DPI and JPEG quality used for every recompressed image in the document.
 #[derive(Debug, Clone, Copy)]
@@ -42,6 +46,7 @@ pub fn tier1(
     doc: &mut Document,
     analysis: &PdfAnalysis,
     cfg: &Tier1Cfg,
+    cancel: &CancelToken,
 ) -> anyhow::Result<Tier1Stats> {
     let mut stats = Tier1Stats {
         images_rewritten: 0,
@@ -51,6 +56,11 @@ pub fn tier1(
     let masks = mask_ids(doc);
 
     for image in &analysis.images {
+        // A large scanned PDF spends most of its time here; check between
+        // rewrites so a Cancel reaches the engine before the next image.
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
         if image.filter != "DCTDecode" && image.filter != "FlateDecode" {
             continue;
         }
@@ -71,131 +81,160 @@ pub fn tier1(
             continue;
         }
 
-        let (smask, has_stencil_mask, is_image_mask) = {
+        // One unreadable image must not fail the whole document: leave its
+        // original stream in place and keep compressing the rest. All fallible
+        // work happens before the first mutation so a failure cannot leave a
+        // half-rewritten base with a stale SMask.
+        let rewrite = (|| -> anyhow::Result<()> {
+            let (smask, has_stencil_mask, is_image_mask) = {
+                let stream = doc
+                    .get_object(id)
+                    .with_context(|| format!("missing image object {id:?}"))?
+                    .as_stream()
+                    .with_context(|| format!("object {id:?} is not a stream"))?;
+                let smask = stream
+                    .dict
+                    .get(b"SMask")
+                    .ok()
+                    .and_then(|o| o.as_reference().ok());
+                let has_stencil_mask = stream.dict.get(b"Mask").is_ok();
+                let is_image_mask = stream
+                    .dict
+                    .get(b"ImageMask")
+                    .ok()
+                    .and_then(|o| o.as_bool().ok())
+                    .unwrap_or(false);
+                (smask, has_stencil_mask, is_image_mask)
+            };
+            if is_image_mask {
+                return Ok(());
+            }
+
+            let decoded = read_image(doc, id).with_context(|| format!("decoding image {id:?}"))?;
+
+            // Alpha lives in a separate mask stream: flattening it onto white
+            // here would bake a background into the base and leave a stale
+            // SMask behind.
+            let alpha = match smask {
+                Some(mask_id) => Some(
+                    read_alpha(doc, mask_id, decoded.w, decoded.h)
+                        .with_context(|| format!("decoding SMask of image {id:?}"))?,
+                ),
+                None => None,
+            };
+            let preserve_alpha = alpha.is_some() || has_stencil_mask;
+            let rgb = if preserve_alpha {
+                raw_rgb(&decoded)
+            } else {
+                flatten_on_white(&decoded)
+            };
+
+            // Downsample only: an image already below the target DPI is
+            // re-encoded at its native resolution. `analyse` always sets a
+            // positive fallback DPI, so the zero case is purely defensive.
+            let scale = if image.effective_dpi > 0.0 {
+                (cfg.target_dpi / image.effective_dpi).min(1.0)
+            } else {
+                1.0
+            };
+            let resized = resize_rgb(&rgb, scale);
+            // PDFs are Document policy: 4:4:4 chroma preserves text-like edges.
+            let encoded = encode_jpeg(&resized, cfg.quality, Subsampling::Y444)
+                .with_context(|| format!("encoding DCT image {id:?}"))?;
+
+            // Pre-flight the SMask object before touching the base stream.
+            if let Some(mask_id) = smask {
+                let _ = doc
+                    .get_object(mask_id)
+                    .and_then(Object::as_stream)
+                    .with_context(|| format!("SMask {mask_id:?} is missing or not a stream"))?;
+            }
+            let encoded_alpha = match (smask, &alpha) {
+                (Some(mask_id), Some(alpha)) => {
+                    let plane = resize_gray(&alpha, decoded.w, decoded.h, resized.w, resized.h);
+                    Some(
+                        deflate(&plane)
+                            .with_context(|| format!("encoding SMask of image {mask_id:?}"))?,
+                    )
+                }
+                _ => None,
+            };
+
+            // Infallible commit from here on.
             let stream = doc
-                .get_object(id)
+                .get_object_mut(id)
                 .with_context(|| format!("missing image object {id:?}"))?
-                .as_stream()
-                .with_context(|| format!("object {id:?} is not a stream"))?;
-            let smask = stream
-                .dict
-                .get(b"SMask")
-                .ok()
-                .and_then(|o| o.as_reference().ok());
-            let has_stencil_mask = stream.dict.get(b"Mask").is_ok();
-            let is_image_mask = stream
-                .dict
-                .get(b"ImageMask")
-                .ok()
-                .and_then(|o| o.as_bool().ok())
-                .unwrap_or(false);
-            (smask, has_stencil_mask, is_image_mask)
-        };
-        if is_image_mask {
-            continue;
-        }
-
-        let decoded = read_image(doc, id).with_context(|| format!("decoding image {id:?}"))?;
-
-        // Alpha lives in a separate mask stream: flattening it onto white here
-        // would bake a background into the base and leave a stale SMask behind.
-        let alpha = match smask {
-            Some(mask_id) => Some(
-                read_alpha(doc, mask_id, decoded.w, decoded.h)
-                    .with_context(|| format!("decoding SMask of image {id:?}"))?,
-            ),
-            None => None,
-        };
-        let preserve_alpha = alpha.is_some() || has_stencil_mask;
-        let rgb = if preserve_alpha {
-            raw_rgb(&decoded)
-        } else {
-            flatten_on_white(&decoded)
-        };
-
-        // Downsample only: an image already below the target DPI is re-encoded
-        // at its native resolution. `analyse` always sets a positive fallback
-        // DPI, so the zero case is purely defensive.
-        let scale = if image.effective_dpi > 0.0 {
-            (cfg.target_dpi / image.effective_dpi).min(1.0)
-        } else {
-            1.0
-        };
-        let resized = resize_rgb(&rgb, scale);
-        // PDFs are Document policy: 4:4:4 chroma preserves text-like edges.
-        let encoded = encode_jpeg(&resized, cfg.quality, Subsampling::Y444)
-            .with_context(|| format!("encoding DCT image {id:?}"))?;
-
-        let stream = doc
-            .get_object_mut(id)
-            .with_context(|| format!("missing image object {id:?}"))?
-            .as_stream_mut()
-            .with_context(|| format!("object {id:?} is not a stream"))?;
-        stats.bytes_before = stats
-            .bytes_before
-            .saturating_add(stream.content.len() as u64);
-        stream.content = encoded;
-        stats.bytes_after = stats
-            .bytes_after
-            .saturating_add(stream.content.len() as u64);
-
-        stream
-            .dict
-            .set(b"Width", Object::Integer(i64::from(resized.w)));
-        stream
-            .dict
-            .set(b"Height", Object::Integer(i64::from(resized.h)));
-        stream
-            .dict
-            .set(b"Filter", Object::Name(b"DCTDecode".to_vec()));
-        // An Indexed palette was expanded to RGB samples while decoding.
-        stream
-            .dict
-            .set(b"ColorSpace", Object::Name(b"DeviceRGB".to_vec()));
-        stream.dict.set(b"BitsPerComponent", Object::Integer(8));
-        // Predictor/colour decode parameters belong to Flate streams; leaving
-        // them on a DCTDecode stream would corrupt the decoded image. The
-        // output is DeviceRGB with identity decoding, so /Decode (which was
-        // checked before decoding) must not survive either.
-        let _ = stream.dict.remove(b"DecodeParms");
-        let _ = stream.dict.remove(b"Decode");
-
-        stats.images_rewritten += 1;
-
-        // The mask must track the base's new dimensions: a stale full-size
-        // SMask would describe a different image after downsampling. Growth of
-        // the re-encoded mask is acceptable; a mismatched alpha plane is not.
-        if let (Some(mask_id), Some(alpha)) = (smask, alpha) {
-            let plane = resize_gray(&alpha, decoded.w, decoded.h, resized.w, resized.h);
-            let encoded_alpha =
-                deflate(&plane).with_context(|| format!("encoding SMask of image {id:?}"))?;
-            let mask_stream = doc
-                .get_object_mut(mask_id)
-                .with_context(|| format!("missing SMask object {mask_id:?}"))?
                 .as_stream_mut()
-                .with_context(|| format!("SMask {mask_id:?} is not a stream"))?;
-            mask_stream.content = encoded_alpha;
-            mask_stream
+                .with_context(|| format!("object {id:?} is not a stream"))?;
+            stats.bytes_before = stats
+                .bytes_before
+                .saturating_add(stream.content.len() as u64);
+            stream.content = encoded;
+            stats.bytes_after = stats
+                .bytes_after
+                .saturating_add(stream.content.len() as u64);
+
+            stream
                 .dict
                 .set(b"Width", Object::Integer(i64::from(resized.w)));
-            mask_stream
+            stream
                 .dict
                 .set(b"Height", Object::Integer(i64::from(resized.h)));
-            mask_stream
+            stream
                 .dict
-                .set(b"Filter", Object::Name(b"FlateDecode".to_vec()));
-            mask_stream
+                .set(b"Filter", Object::Name(b"DCTDecode".to_vec()));
+            // An Indexed palette was expanded to RGB samples while decoding.
+            stream
                 .dict
-                .set(b"ColorSpace", Object::Name(b"DeviceGray".to_vec()));
-            mask_stream
-                .dict
-                .set(b"BitsPerComponent", Object::Integer(8));
-            let _ = mask_stream.dict.remove(b"DecodeParms");
-            let _ = mask_stream.dict.remove(b"Decode");
+                .set(b"ColorSpace", Object::Name(b"DeviceRGB".to_vec()));
+            stream.dict.set(b"BitsPerComponent", Object::Integer(8));
+            // Predictor/colour decode parameters belong to Flate streams;
+            // leaving them on a DCTDecode stream would corrupt the decoded
+            // image. The output is DeviceRGB with identity decoding, so
+            // /Decode (checked before decoding) must not survive either.
+            let _ = stream.dict.remove(b"DecodeParms");
+            let _ = stream.dict.remove(b"Decode");
+
+            stats.images_rewritten += 1;
+
+            // The mask must track the base's new dimensions: a stale full-size
+            // SMask would describe a different image after downsampling.
+            if let (Some(mask_id), Some(encoded_alpha)) = (smask, encoded_alpha) {
+                let mask_stream = doc
+                    .get_object_mut(mask_id)
+                    .and_then(Object::as_stream_mut)
+                    .with_context(|| format!("SMask {mask_id:?} is not a stream"))?;
+                mask_stream.content = encoded_alpha;
+                mask_stream
+                    .dict
+                    .set(b"Width", Object::Integer(i64::from(resized.w)));
+                mask_stream
+                    .dict
+                    .set(b"Height", Object::Integer(i64::from(resized.h)));
+                mask_stream
+                    .dict
+                    .set(b"Filter", Object::Name(b"FlateDecode".to_vec()));
+                mask_stream
+                    .dict
+                    .set(b"ColorSpace", Object::Name(b"DeviceGray".to_vec()));
+                mask_stream
+                    .dict
+                    .set(b"BitsPerComponent", Object::Integer(8));
+                let _ = mask_stream.dict.remove(b"DecodeParms");
+                let _ = mask_stream.dict.remove(b"Decode");
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = rewrite {
+            // The frozen report vocabulary has no "image skipped" variant, so
+            // the diagnostic stream is the only channel. The output PDF keeps
+            // this image's original stream, exactly as the input had it.
+            eprintln!("bic: skipping image {id:?}: {err:#}");
         }
     }
 
-    rewrite_inline_images(doc, analysis, cfg, &mut stats)?;
+    rewrite_inline_images(doc, analysis, cfg, &mut stats, cancel)?;
 
     Ok(stats)
 }
@@ -211,6 +250,7 @@ fn rewrite_inline_images(
     analysis: &PdfAnalysis,
     cfg: &Tier1Cfg,
     stats: &mut Tier1Stats,
+    cancel: &CancelToken,
 ) -> anyhow::Result<()> {
     if let Some(reason) = &analysis.inline_error {
         anyhow::bail!("{reason}");
@@ -278,6 +318,11 @@ fn rewrite_inline_images(
         });
         let mut patched = original.clone();
         for group in groups {
+            // Inline batches can be long; check before each rewrite so Cancel
+            // is observed here too, not just for image XObjects.
+            if cancel.is_cancelled() {
+                return Err(Cancelled.into());
+            }
             let image = group.image;
             let inline = image.inline.as_ref().context("inline image has no span")?;
             let data_filter = inline.data_filter.as_str();
@@ -1159,6 +1204,33 @@ mod tests {
         raw_pdf(&objects)
     }
 
+    /// Regression: a real high-resolution scan (75 MB of RGB samples, above
+    /// the old 64 MB ceiling) must be recompressed, not fail the document.
+    #[test]
+    fn large_legitimate_image_is_recompressed() {
+        let big = deflate(&vec![128u8; 5000 * 5000 * 3]).unwrap();
+        let mut doc =
+            lopdf::Document::load_mem(&one_image_pdf((5000, 5000), "/DeviceRGB", "", &big))
+                .unwrap();
+        let analysis = analyse(&doc);
+        let stats = tier1(
+            &mut doc,
+            &analysis,
+            &Tier1Cfg {
+                target_dpi: 72.0,
+                quality: 75,
+            },
+            &CancelToken::new(),
+        )
+        .expect("a 75 MB sample image must not abort tier 1");
+        assert_eq!(stats.images_rewritten, 1);
+        let img = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
+        assert_eq!(
+            img.dict.get(b"Filter").unwrap().as_name().unwrap(),
+            b"DCTDecode"
+        );
+    }
+
     #[test]
     fn rewrites_dct_images_and_preserves_page_count() {
         let mut doc = lopdf::Document::load(fixture("scanned.pdf")).unwrap();
@@ -1170,6 +1242,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(stats.images_rewritten as usize, a.images.len());
@@ -1193,6 +1266,7 @@ mod tests {
                 target_dpi: 72.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let img = doc.get_object(orig.obj_id).unwrap().as_stream().unwrap();
@@ -1213,6 +1287,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(stats.images_rewritten as usize, a.images.len());
@@ -1232,6 +1307,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert!(stats.images_rewritten >= 1);
@@ -1251,6 +1327,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let smask_after = first_smask_len(&doc, &a);
@@ -1271,6 +1348,7 @@ mod tests {
                 target_dpi: 100_000.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let after = decode_xobject(&doc, a.images[0].obj_id);
@@ -1299,6 +1377,7 @@ mod tests {
                 target_dpi: 40.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(stats.images_rewritten, 3);
@@ -1343,6 +1422,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let after = decode_xobject(&doc, a.images[0].obj_id);
@@ -1366,6 +1446,7 @@ mod tests {
                 target_dpi: 100_000.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let after = decode_xobject(&doc, a.images[1].obj_id);
@@ -1391,6 +1472,7 @@ mod tests {
                 target_dpi: 100_000.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let img = doc
@@ -1437,6 +1519,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let img = doc.get_object(id).unwrap().as_stream().unwrap();
@@ -1482,6 +1565,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(mask_ref(&doc, id, b"Mask"), mask_id);
@@ -1496,9 +1580,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_identity_decode_instead_of_rendering_it_wrong() {
+    fn non_identity_decode_image_is_skipped_not_misrendered() {
         // /Decode [1 0] inverts gray samples. Ignoring it would produce a
-        // visually different image while claiming success.
+        // visually different image while claiming success. Skipping leaves the
+        // original stream (with its /Decode) untouched, so nothing is
+        // mis-rendered and the rest of the document still compresses.
         let pdf = one_image_pdf(
             (4, 4),
             "/DeviceGray",
@@ -1507,19 +1593,23 @@ mod tests {
         );
         let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
         let a = analyse(&doc);
-        let err = tier1(
+        let stats = tier1(
             &mut doc,
             &a,
             &Tier1Cfg {
                 target_dpi: 150.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
-        .unwrap_err();
-        assert!(
-            format!("{err:#}").contains("Decode"),
-            "expected an explicit /Decode error, got {err:#}"
+        .expect("a bad /Decode must be skipped, not fail the document");
+        assert_eq!(stats.images_rewritten, 0);
+        let stream = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
+        assert_eq!(
+            stream.dict.get(b"Filter").unwrap().as_name().unwrap(),
+            b"FlateDecode"
         );
+        assert!(stream.dict.get(b"Decode").is_ok());
     }
 
     #[test]
@@ -1539,6 +1629,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 92,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let img = doc
@@ -1574,6 +1665,7 @@ mod tests {
                 target_dpi: 40.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_smask_matches_base(&doc, base_id);
@@ -1594,7 +1686,7 @@ mod tests {
     }
 
     #[test]
-    fn hostile_decodeparms_columns_error_without_panic() {
+    fn hostile_decodeparms_are_skipped_without_panic() {
         for predictor in [2, 15] {
             let extra = format!(
                 " /DecodeParms << /Predictor {predictor} /Columns 9223372036854775807 /Colors 3 /BitsPerComponent 8 >>"
@@ -1607,19 +1699,21 @@ mod tests {
             );
             let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
             let a = analyse(&doc);
-            let err = tier1(
+            let stats = tier1(
                 &mut doc,
                 &a,
                 &Tier1Cfg {
                     target_dpi: 150.0,
                     quality: 75,
                 },
+                &CancelToken::new(),
             )
-            .unwrap_err();
-            let msg = format!("{err:#}");
-            assert!(
-                msg.contains("overflow") || msg.contains("exceeds") || msg.contains("too short"),
-                "predictor {predictor}: unexpected error {msg}"
+            .expect("predictor {predictor}: hostile /DecodeParms must be skipped, not panic");
+            assert_eq!(stats.images_rewritten, 0);
+            let stream = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
+            assert_eq!(
+                stream.dict.get(b"Filter").unwrap().as_name().unwrap(),
+                b"FlateDecode"
             );
         }
     }
@@ -1640,6 +1734,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert!(stats.images_rewritten >= 1);
@@ -1727,6 +1822,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap_err();
         assert!(
@@ -1776,6 +1872,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let mut bytes = Vec::new();
@@ -1893,6 +1990,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
 
@@ -1960,6 +2058,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let page = doc.get_object((3, 0)).unwrap().as_dict().unwrap();
@@ -2004,6 +2103,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let form = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
@@ -2048,6 +2148,7 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &CancelToken::new(),
         )
         .unwrap();
         assert_eq!(stats.images_rewritten, 1);
@@ -2086,7 +2187,7 @@ mod tests {
     }
 
     #[test]
-    fn tiny_stream_with_huge_dimensions_is_rejected() {
+    fn tiny_stream_with_huge_dimensions_is_skipped_without_allocating() {
         let pdf = one_image_pdf(
             (100_000, 100_000),
             "/DeviceRGB",
@@ -2095,6 +2196,32 @@ mod tests {
         );
         let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
         let a = analyse(&doc);
+        // The sample-size check fires before any allocation, so the hostile
+        // image is skipped and the document still completes.
+        let stats = tier1(
+            &mut doc,
+            &a,
+            &Tier1Cfg {
+                target_dpi: 150.0,
+                quality: 75,
+            },
+            &CancelToken::new(),
+        )
+        .expect("a hostile image must be skipped, not fail the document");
+        assert_eq!(stats.images_rewritten, 0);
+        let stream = doc.get_object((5, 0)).unwrap().as_stream().unwrap();
+        assert_eq!(
+            stream.dict.get(b"Filter").unwrap().as_name().unwrap(),
+            b"FlateDecode"
+        );
+    }
+
+    #[test]
+    fn tier1_stops_between_images_when_cancelled() {
+        let mut doc = lopdf::Document::load(fixture("scanned.pdf")).unwrap();
+        let a = analyse(&doc);
+        let cancel = CancelToken::new();
+        cancel.cancel();
         let err = tier1(
             &mut doc,
             &a,
@@ -2102,12 +2229,9 @@ mod tests {
                 target_dpi: 150.0,
                 quality: 75,
             },
+            &cancel,
         )
         .unwrap_err();
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("limit") || msg.contains("overflow"),
-            "expected a bounded-allocation error, got {err:#}"
-        );
+        assert!(err.downcast_ref::<crate::exec::Cancelled>().is_some());
     }
 }

@@ -9,7 +9,7 @@ pub use analyse::{ImageXObject, PdfAnalysis};
 use anyhow::Context as _;
 use lopdf::Document;
 
-use crate::exec::CancelToken;
+use crate::exec::{CancelToken, Cancelled};
 use crate::policy::Policy;
 use crate::report::Params;
 use crate::search::SearchError;
@@ -37,6 +37,8 @@ const TIER2_DEFAULT_DPI: u32 = 150;
 /// final save (not tier 0 itself) opts in here. Level 6 actually compresses the
 /// stream; the builder's default of 0 would only wrap it in an empty filter.
 fn save_pdf(doc: &mut Document) -> anyhow::Result<Vec<u8>> {
+    let expected_pages = doc.get_pages().len();
+    let expected_objects = doc.objects.len();
     let options = lopdf::SaveOptions::builder()
         .use_object_streams(true)
         .use_xref_streams(true)
@@ -45,6 +47,37 @@ fn save_pdf(doc: &mut Document) -> anyhow::Result<Vec<u8>> {
     let mut out = Vec::new();
     doc.save_with_options(&mut out, options)
         .context("serialising PDF")?;
+
+    // lopdf 0.37's object-stream writer silently drops objects once more than
+    // ~100 of them are compressible: a 624-page proceedings PDF came back with
+    // 4 pages after this save. Verify the page tree and object count survived;
+    // if they did not, retry with xref streams only, which preserve both.
+    let intact = Document::load_mem(&out)
+        .map(|saved| {
+            saved.get_pages().len() == expected_pages && saved.objects.len() >= expected_objects
+        })
+        .unwrap_or(false);
+    if intact {
+        return Ok(out);
+    }
+
+    let fallback = lopdf::SaveOptions::builder()
+        .use_object_streams(false)
+        .use_xref_streams(true)
+        .compression_level(6)
+        .build();
+    let mut out = Vec::new();
+    doc.save_with_options(&mut out, fallback)
+        .context("serialising PDF without object streams")?;
+    let intact = Document::load_mem(&out)
+        .map(|saved| {
+            saved.get_pages().len() == expected_pages && saved.objects.len() >= expected_objects
+        })
+        .unwrap_or(false);
+    anyhow::ensure!(
+        intact,
+        "PDF save lost page-tree data: expected {expected_pages} pages / {expected_objects} objects"
+    );
     Ok(out)
 }
 
@@ -62,7 +95,12 @@ fn tier2_last_resort(
     analysis: &PdfAnalysis,
 ) -> Result<PdfOutcome, SearchError> {
     let infeasible = || SearchError::Infeasible { min_achievable };
-    if cancel.is_cancelled() || gs_available().is_none() {
+    // Cancellation is not infeasibility: carry the sentinel so exec.rs can
+    // report Status::Skipped. A missing Ghostscript is still Infeasible.
+    if cancel.is_cancelled() {
+        return Err(SearchError::Probe(Cancelled.into()));
+    }
+    if gs_available().is_none() {
         return Err(infeasible());
     }
     let out = match tier2(bytes, dpi, quality) {
@@ -83,6 +121,25 @@ fn tier2_last_resort(
             ..Params::default()
         },
     })
+}
+
+/// Smallest effective DPI among images that meaningfully contribute to the
+/// document's pixels. A 2 px logo's `width / 8.5` fallback is 0.235 dpi and
+/// must not cap every real scan at 0.117 dpi; images below 0.1% of the total
+/// pixel count cannot materially affect the output size. `None` means no
+/// usable DPI exists at all, which hands the document to the last resort.
+fn representative_min_dpi(analysis: &PdfAnalysis) -> Option<f32> {
+    let total_px: u64 = analysis.images.iter().map(|i| u64::from(i.pixels)).sum();
+    let cutoff = (total_px / 1000).max(16);
+    let min = analysis
+        .images
+        .iter()
+        .filter(|image| image.inline.is_none())
+        .filter(|image| u64::from(image.pixels) >= cutoff)
+        .map(|image| image.effective_dpi)
+        .filter(|dpi| *dpi > 0.0 && dpi.is_finite())
+        .fold(f32::MAX, f32::min);
+    (min < f32::MAX).then_some(min)
 }
 
 /// Tier 0 → tier 1 with a bounded DPI search. No tier ever rasterises a page;
@@ -119,9 +176,7 @@ pub fn compress_pdf(
         });
     }
     if cancel.is_cancelled() {
-        return Err(SearchError::Probe(anyhow::anyhow!(
-            "cancelled before tier 1"
-        )));
+        return Err(SearchError::Probe(Cancelled.into()));
     }
     if analysis.images.is_empty() || analysis.image_bytes == 0 {
         return tier2_last_resort(
@@ -140,17 +195,7 @@ pub fn compress_pdf(
         .iter()
         .map(|image| image.effective_dpi)
         .fold(0.0f32, f32::max);
-    let min_dpi = analysis
-        .images
-        .iter()
-        // Inline images carry their own CTM-based DPI and are rewritten into
-        // bounded-size XObjects by tier 1; a small logo must never steer the
-        // global DPI search and downscale real scans (final review finding 2).
-        .filter(|image| image.inline.is_none())
-        .map(|image| image.effective_dpi)
-        .filter(|dpi| *dpi > 0.0 && dpi.is_finite())
-        .fold(f32::MAX, f32::min);
-    if !min_dpi.is_finite() || min_dpi <= 0.0 {
+    let Some(min_dpi) = representative_min_dpi(&analysis) else {
         return tier2_last_resort(
             bytes,
             target,
@@ -160,7 +205,7 @@ pub fn compress_pdf(
             cancel,
             &analysis,
         );
-    }
+    };
     // The policy's resolution floor is a fraction of native effective DPI.
     let floor_dpi = min_dpi * policy.s_floor.max(0.01);
     // projected = image_bytes·(dpi/effective_dpi)² + non_image_bytes. Use the
@@ -174,9 +219,7 @@ pub fn compress_pdf(
     // fresh clone of the tier-0 baseline.
     let probe = |dpi: f32| -> Result<(usize, Vec<u8>), SearchError> {
         if cancel.is_cancelled() {
-            return Err(SearchError::Probe(anyhow::anyhow!(
-                "cancelled during DPI search"
-            )));
+            return Err(SearchError::Probe(Cancelled.into()));
         }
         let mut trial = doc.clone();
         tier1(
@@ -186,7 +229,10 @@ pub fn compress_pdf(
                 target_dpi: dpi,
                 quality: policy.q_floor,
             },
+            cancel,
         )
+        // anyhow's downcast walks context layers, so the Cancelled sentinel
+        // from tier 1 is still visible to exec.rs through this wrapper.
         .map_err(|e| SearchError::Probe(e.context(format!("tier 1 at {dpi} dpi"))))?;
         let encoded = save_pdf(&mut trial).map_err(SearchError::Probe)?;
         Ok((encoded.len(), encoded))
@@ -309,6 +355,125 @@ mod tests {
             }
         }
         out
+    }
+
+    /// One page with a 200 px image placed at 100 dpi and a 2 px image that is
+    /// never painted, so only the `width / 8.5` fallback applies to it.
+    fn placed_and_unplaced_pdf() -> Vec<u8> {
+        let content = b"q 144 0 0 72 0 0 cm /Im0 Do Q";
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R /Im1 6 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                String::from_utf8_lossy(content)
+            )
+            .into_bytes(),
+            b"<< /Type /XObject /Subtype /Image /Width 200 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length 2 >>\nstream\nxy\nendstream".to_vec(),
+            b"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length 2 >>\nstream\nxy\nendstream".to_vec(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// A plain multi-page PDF whose objects are all compressible. Above ~100
+    /// objects lopdf's object-stream writer silently drops most page nodes.
+    fn many_pages_pdf(count: usize) -> Vec<u8> {
+        let mut objects: Vec<Vec<u8>> = Vec::new();
+        let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 3 + i * 2)).collect();
+        objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+        objects.push(
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.join(" "),
+                count
+            )
+            .into_bytes(),
+        );
+        for i in 0..count {
+            let content = 4 + i * 2;
+            objects.push(
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {content} 0 R >>"
+                )
+                .into_bytes(),
+            );
+            objects.push(b"<< /Length 0 >>\nstream\n\nendstream".to_vec());
+        }
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(object);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_at = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in offsets {
+            out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// Regression: the final save must never return fewer pages than it read,
+    /// even when lopdf's object-stream writer would drop them.
+    #[test]
+    fn save_pdf_keeps_every_page_with_many_compressible_objects() {
+        let src = many_pages_pdf(150);
+        assert_eq!(pdf_page_count(&src), 150);
+        let out = compress_pdf(
+            &src,
+            src.len() as u64,
+            &policy_for(Class::Document),
+            &CancelToken::new(),
+        )
+        .expect("compression must succeed");
+        assert_eq!(pdf_page_count(&out.bytes), 150, "pages were lost on save");
+    }
+
+    /// A tiny unplaced image's fallback DPI must not become the document-wide
+    /// search floor; otherwise one 2 px logo crushes every real scan.
+    #[test]
+    fn unplaced_tiny_image_does_not_lower_the_dpi_floor() {
+        let doc = lopdf::Document::load_mem(&placed_and_unplaced_pdf()).unwrap();
+        let a = analyse(&doc);
+        let unplaced = a.images.iter().find(|i| i.width == 2).unwrap();
+        assert!((unplaced.effective_dpi - 2.0 / 8.5).abs() < 0.01);
+        let placed = a.images.iter().find(|i| i.width == 200).unwrap();
+        assert!((placed.effective_dpi - 100.0).abs() < 0.01);
+        // The 2 px image is 4 of 20,004 pixels, far below the 0.1% cutoff.
+        assert_eq!(representative_min_dpi(&a), Some(100.0));
     }
 
     #[test]
@@ -497,6 +662,7 @@ mod tests {
                 target_dpi: retained_dpi as f32,
                 quality: out.params.quality.unwrap(),
             },
+            &CancelToken::new(),
         )
         .unwrap();
         let after = analyse(&trial);
@@ -518,6 +684,12 @@ mod tests {
         let src = std::fs::read(fixture("scanned.pdf")).unwrap();
         let cancel = CancelToken::new();
         cancel.cancel();
-        assert!(compress_pdf(&src, 500_000, &policy_for(Class::Document), &cancel).is_err());
+        let err = compress_pdf(&src, 500_000, &policy_for(Class::Document), &cancel).unwrap_err();
+        // The tier-boundary checkpoint must carry the sentinel, not a plain
+        // error, so exec.rs maps it to Status::Skipped.
+        let SearchError::Probe(e) = err else {
+            panic!("expected a probe error carrying Cancelled, got {err:?}");
+        };
+        assert!(e.downcast_ref::<Cancelled>().is_some(), "got {e:#}");
     }
 }
