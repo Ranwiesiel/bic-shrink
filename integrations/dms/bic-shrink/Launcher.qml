@@ -26,15 +26,15 @@ QtObject {
 
     signal itemsChanged
 
-    // Read the shared store directly: a PluginGlobalVar in this surface does not
-    // observe PluginService.setGlobalVar() called by the daemon surface.
+    // Read shared state directly: a PluginGlobalVar in this surface has no visual
+    // parent, so it cannot resolve the plugin id and never observes writes from
+    // the widget or daemon surfaces.
     function pendingWarningValue() {
         return PluginService.getGlobalVar(root.pluginId, "pendingWarning", null);
     }
 
-    property PluginGlobalVar compressBusyVar: PluginGlobalVar {
-        varName: "compressBusy"
-        defaultValue: false
+    function compressBusyValue() {
+        return PluginService.getGlobalVar(root.pluginId, "compressBusy", false) === true;
     }
 
     readonly property var engine: Engine.createEngine({
@@ -76,10 +76,10 @@ QtObject {
             root.requestUpdate();
         },
         getBusy: function () {
-            return compressBusyVar.value === true;
+            return root.compressBusyValue();
         },
         setBusy: function (val) {
-            compressBusyVar.set(val === true);
+            PluginService.setGlobalVar(root.pluginId, "compressBusy", val === true);
         },
         onResult: function (report, exitCode) {
             if (exitCode === 124) {
@@ -343,12 +343,14 @@ QtObject {
         }
 
         root.confirmedWarnings = [];
-        PluginService.setGlobalVar(root.pluginId, "pendingWarning", null);
+        // Do not clear another surface's pending confirmation here: engine.start()
+        // rejects while a confirmation is outstanding, and clearing it would
+        // silently discard the user's pending decision.
         var started = root.engine.start([parsed.path], parsed.targetBytes);
         if (started) {
             ToastService.showInfo("Compressing", displayName(parsed.path));
         } else {
-            ToastService.showInfo("Busy", "A compression is already running.");
+            ToastService.showInfo("Busy", "A compression is already running or awaiting confirmation.");
         }
     }
 

@@ -38,7 +38,9 @@ cp "$script_dir/open-with.py" "$target/open-with.py"
 chmod +x "$target/open-with.py"
 
 mkdir -p "$apps_target"
-escaped_target=$(printf '%s\n' "$target" | sed 's/[&/#\\]/\\&/g')
+# Escape sed replacement metacharacters and the double quote that delimits the
+# Exec value, so home directories containing spaces, # or " still work.
+escaped_target=$(printf '%s\n' "$target" | sed 's/[&/#"\\]/\\&/g')
 for df in $desktop_files; do
     sed "s#@PLUGIN_DIR@#$escaped_target#g" "$script_dir/desktop/$df" > "$apps_target/$df"
 done

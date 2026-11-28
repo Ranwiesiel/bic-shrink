@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Built-in Compress — 500 KB
-Exec=@PLUGIN_DIR@/open-with.py 512000 %F
+Exec="@PLUGIN_DIR@/open-with.py" 512000 %F
 MimeType=application/pdf;image/jpeg;image/png;image/webp;
 Terminal=false
 NoDisplay=false

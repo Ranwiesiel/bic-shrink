@@ -137,4 +137,22 @@ TestCase {
                         "/tmp/a b-📄.pdf", "/tmp/c:d.jpg"];
         compare(JSON.stringify(calls[compressCallIndex()]), JSON.stringify(expected));
     }
+
+    function test_local_busy_guards_when_host_getbusy_is_missing() {
+        var host = makeHost({signed: false, encrypted: false, animated: false}, {files: []}, 0, true);
+        host.getBusy = undefined;
+        var e = Engine.createEngine(host);
+        compare(e.start(["/tmp/a.jpg"], 512000), true);
+        compare(e.start(["/tmp/b.jpg"], 512000), false);
+        compare(compressCalls(), 1);
+    }
+
+    function test_local_busy_guards_when_host_getbusy_reports_false() {
+        var host = makeHost({signed: false, encrypted: false, animated: false}, {files: []}, 0, true);
+        host.getBusy = function () { return false; };
+        var e = Engine.createEngine(host);
+        compare(e.start(["/tmp/a.jpg"], 512000), true);
+        compare(e.start(["/tmp/b.jpg"], 512000), false);
+        compare(compressCalls(), 1);
+    }
 }
