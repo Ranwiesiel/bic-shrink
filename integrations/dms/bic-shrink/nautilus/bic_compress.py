@@ -1,3 +1,5 @@
+import sys
+
 from gi.repository import Gio, GObject, Nautilus
 
 WRAPPER = "@WRAPPER@"
@@ -46,7 +48,12 @@ class BicCompressExtension(GObject.GObject, Nautilus.MenuProvider):
         return (root,)
 
     def _on_activate(self, _item, target_bytes, paths):
-        Gio.Subprocess.new(
-            [WRAPPER, str(target_bytes)] + paths,
-            Gio.SubprocessFlags.DETACHED,
-        )
+        try:
+            Gio.Subprocess.new(
+                [WRAPPER, str(target_bytes)] + paths,
+                Gio.SubprocessFlags.DETACHED,
+            )
+        except Exception as exc:
+            # A missing wrapper or a Gio spawn error must not propagate into
+            # Nautilus's main loop and take the extension down.
+            print(f"bicShrink: failed to launch compressor: {exc}", file=sys.stderr)
