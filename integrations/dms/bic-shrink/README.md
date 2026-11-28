@@ -72,6 +72,9 @@ In addition to launcher typing, Built-in Compress supports zero-typing workflows
   **Compress with Built-in → To 500 KB / 1 MB / 2 MB**. The installer registers a
   KIO service menu in `~/.local/share/kio/servicemenus/`. This works in KDE
   applications; Open With remains the cross-file-manager fallback.
+- **Nautilus context menu**: with `nautilus-python` installed, the same submenu
+  appears after `nautilus -q` (the installer prints the hint). The extension is
+  installed to `~/.local/share/nautilus-python/extensions/bic_compress.py`.
 - **Open With entries**: Right-click any supported file (`.pdf`, `.jpg`, `.png`, `.webp`) in your file manager and choose:
   - **Built-in Compress — 500 KB**
   - **Built-in Compress — 1 MB**

@@ -34,6 +34,11 @@ if [ ! -f "$script_dir/dolphin/bic-compress.desktop" ]; then
     exit 1
 fi
 
+if [ ! -f "$script_dir/nautilus/bic_compress.py" ]; then
+    printf 'error: missing %s\n' "$script_dir/nautilus/bic_compress.py" >&2
+    exit 1
+fi
+
 mkdir -p "$target"
 for file in $files; do
     cp "$script_dir/$file" "$target/$file"
@@ -62,6 +67,13 @@ sed "s#@PLUGIN_DIR@#$escaped_target#g" \
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
     kbuildsycoca6 >/dev/null 2>&1 || true
 fi
+
+nautilus_target=$data_root/nautilus-python/extensions
+mkdir -p "$nautilus_target"
+sed "s#@WRAPPER@#$escaped_target/open-with.py#g" \
+    "$script_dir/nautilus/bic_compress.py" > \
+    "$nautilus_target/bic_compress.py"
+printf 'Restart Nautilus to load the extension: nautilus -q\n'
 
 printf 'Installed bicShrink to %s\n' "$target"
 printf 'Installed desktop entries to %s\n' "$apps_target"
