@@ -8,7 +8,9 @@ function createEngine(host) {
     var localBusy = false;
 
     function isBusy() {
-        return host.getBusy ? host.getBusy() === true : localBusy;
+        // The host's shared store is the cross-surface guard, but a host adapter
+        // that fails to read it must never disable this engine's own guard.
+        return localBusy === true || (host.getBusy && host.getBusy() === true);
     }
 
     function setBusy(value) {

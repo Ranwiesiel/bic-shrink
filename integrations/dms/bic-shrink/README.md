@@ -21,9 +21,9 @@ and reload during development with:
 dms ipc call plugins reload bicShrink
 ```
 
-`bic` must be on `PATH` for the startup check. Without it the shell blocks
-activation and shows the install hint. An absolute `bic binary` setting can point
-at another copy for execution, but it does not satisfy the startup check.
+`bic` must be resolvable for the startup check: either on `PATH` or as an
+absolute path in the `bic binary` setting. The same value is used for execution.
+Without a working binary the shell blocks activation and shows the install hint.
 
 ## Usage
 

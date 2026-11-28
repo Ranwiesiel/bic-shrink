@@ -105,7 +105,9 @@ PluginComponent {
             }
         },
         openConfirmation: function () {
-            // Widget displays confirmation row bound to pendingWarningVar
+            // The popout closes after a drop, so surface the confirmation in the
+            // launcher query where it is always clickable.
+            Quickshell.execDetached(["dms", "ipc", "call", "launcher", "openQuery", "!shrink continue"]);
         }
     })
 

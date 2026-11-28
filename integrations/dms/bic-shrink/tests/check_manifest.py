@@ -22,7 +22,7 @@ wrapper = root / "open-with.py"
 assert wrapper.is_file(), wrapper
 for name in ("bic-compress-500k.desktop", "bic-compress-1m.desktop", "bic-compress-2m.desktop"):
     text = (root / "desktop" / name).read_text()
-    assert "Exec=@PLUGIN_DIR@/open-with.py" in text and "%F" in text, name
+    assert 'Exec="@PLUGIN_DIR@/open-with.py"' in text and "%F" in text, name
     assert "MimeType=" in text and "application/pdf" in text, name
     assert "Terminal=false" in text, name
 installer = (root / "install.sh").read_text()
