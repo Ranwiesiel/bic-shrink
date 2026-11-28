@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{anyhow, bail, Result};
 use bic_core::exec::{run, run_merge, CancelToken, JobOptions};
+use bic_core::probe::Kind;
 use bic_core::{PolicyChoice, Status};
-use bic_ipc::{parse_target, JobReport};
+use bic_ipc::{parse_target, JobReport, SCHEMA};
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use serde::Serialize;
 
 #[derive(Debug, Parser)]
 #[command(name = "bic", about = "Built-in image compressor", version)]
@@ -19,6 +21,7 @@ struct Cli {
 enum Command {
     Compress(CompressArgs),
     Merge(MergeArgs),
+    Probe(ProbeArgs),
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -81,6 +84,41 @@ struct MergeArgs {
     paths: Vec<PathBuf>,
 }
 
+/// Cheap pre-flight check: report format metadata without touching pixels.
+#[derive(Debug, Args)]
+struct ProbeArgs {
+    /// Emit a schema-1 probe object on stdout instead of a human summary.
+    #[arg(long, action = ArgAction::SetTrue)]
+    json: bool,
+
+    /// Exactly one input file (after `--`).
+    #[arg(last = true, required = true, value_name = "PATH")]
+    paths: Vec<PathBuf>,
+}
+
+#[derive(Serialize)]
+struct ProbeReport<'a> {
+    schema: u32,
+    input: &'a str,
+    kind: &'static str,
+    width: u32,
+    height: u32,
+    pages: Option<u32>,
+    encrypted: bool,
+    signed: bool,
+    animated: bool,
+}
+
+fn kind_str(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Jpeg => "jpeg",
+        Kind::Png => "png",
+        Kind::WebP => "webp",
+        Kind::Pdf => "pdf",
+        Kind::Unsupported => "unsupported",
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     let code = match cli.command {
@@ -92,6 +130,13 @@ fn main() {
             }
         },
         Command::Merge(args) => match merge(args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("bic: {err:#}");
+                2
+            }
+        },
+        Command::Probe(args) => match probe(args) {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("bic: {err:#}");
@@ -134,6 +179,42 @@ fn merge(args: MergeArgs) -> Result<i32> {
         print_human(&report);
     }
     Ok(code)
+}
+
+fn probe(args: ProbeArgs) -> Result<i32> {
+    if args.paths.len() != 1 {
+        bail!("probe expects exactly one path (got {})", args.paths.len());
+    }
+    let path = &args.paths[0];
+    let found = bic_core::probe::probe(path)
+        .map_err(|err| anyhow!("cannot probe {}: {err:#}", path.display()))?;
+    let input = path.to_string_lossy();
+    let report = ProbeReport {
+        schema: SCHEMA,
+        input: &input,
+        kind: kind_str(found.kind),
+        width: found.width,
+        height: found.height,
+        pages: found.pages,
+        encrypted: found.encrypted,
+        signed: found.signed,
+        animated: found.animated,
+    };
+    if args.json {
+        println!("{}", serde_json::to_string(&report)?);
+    } else {
+        println!(
+            "{input}: {} {}x{} pages={:?} encrypted={} signed={} animated={}",
+            report.kind,
+            report.width,
+            report.height,
+            report.pages,
+            report.encrypted,
+            report.signed,
+            report.animated
+        );
+    }
+    Ok(0)
 }
 
 /// Shared exit-code contract: 0 all reached, 1 partial, 2 usage (in `main`),

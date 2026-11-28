@@ -7,7 +7,19 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[dependencies]
+[features]
+# The benchmark example uses Windows-only shell APIs; gate it so a Linux
+# `cargo test --workspace` does not try to compile it.
+win-shell = []
+
+[[example]]
+name = "invoke_bench"
+required-features = ["win-shell"]
+
+# This cdylib is Windows-only (`src/lib.rs` is `#![cfg(windows)]`). Keeping the
+# `windows` crates target-scoped prevents Cargo from compiling them — and their
+# windows-only `submit` calls — on Linux during a workspace test run.
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",

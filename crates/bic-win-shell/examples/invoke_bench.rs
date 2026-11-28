@@ -220,7 +220,7 @@ fn render(samples: &[u64], p50: u64, p95: u64, pass: bool, gui: &Path) -> String
     let mut out = String::new();
     out.push_str("# M3b — `Invoke` timing harness\n\n");
     out.push_str(&format!("Generated: {} (UTC)\n\n", utc_stamp()));
-    out.push_str("Command: `cargo run -p bic-win-shell --example invoke_bench --release`\n\n");
+    out.push_str("Command: `cargo run -p bic-win-shell --example invoke_bench --release --features win-shell`\n\n");
     out.push_str("## Method\n\n");
     out.push_str("- A real STA COM apartment builds a real `IShellItemArray` of 500 unique temporary files through `SHParseDisplayName` + `SHCreateShellItemArrayFromIDLists`.\n");
     out.push_str(&format!("- `IExplorerCommand::Invoke` is called {INVOKE_CALLS} times on the production `ExplorerCommand` (`bic.to1mb`, dev CLSID); each call is timed with `Instant`.\n"));
