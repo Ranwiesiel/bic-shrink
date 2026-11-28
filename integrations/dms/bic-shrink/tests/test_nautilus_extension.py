@@ -35,13 +35,14 @@ class FakeMenu:
         self.items.append(item)
 
 
+def original_subprocess_new(cls, argv, flags):
+    cls.calls.append(argv)
+    return object()
+
+
 class FakeSubprocess:
     calls = []
-
-    @classmethod
-    def new(cls, argv, flags):
-        cls.calls.append(argv)
-        return object()
+    new = classmethod(original_subprocess_new)
 
 
 class FakeSubprocessFlags:
@@ -78,6 +79,7 @@ def fake_file(path, mime, is_dir=False, scheme="file"):
 class TestNautilusExtension(unittest.TestCase):
     def setUp(self):
         FakeSubprocess.calls = []
+        FakeSubprocess.new = classmethod(original_subprocess_new)
         repository = types.ModuleType("gi.repository")
         repository.Nautilus = types.SimpleNamespace(
             MenuProvider=type("MenuProvider", (), {}),
@@ -150,6 +152,16 @@ class TestNautilusExtension(unittest.TestCase):
     def test_window_argument_is_ignored(self):
         files = [fake_file("/tmp/a.pdf", "application/pdf")]
         self.assertEqual(len(self.ext.get_file_items("window", files)), 1)
+
+    def test_spawn_failure_does_not_escape_into_nautilus(self):
+        def boom(argv, flags):
+            raise RuntimeError("spawn failed")
+
+        FakeSubprocess.new = staticmethod(boom)
+        files = [fake_file("/tmp/a.pdf", "application/pdf")]
+        menu = self.ext.get_file_items(files)[0]
+        # An unhandled exception here would crash the Nautilus extension host.
+        menu.submenu.items[0].activate()
 
 
 if __name__ == "__main__":
