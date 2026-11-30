@@ -1,0 +1,2 @@
+# Demo source fixtures (up to ~140 MB) stay local, not in the repository.
+bic-shrink demo/

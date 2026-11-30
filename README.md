@@ -17,29 +17,18 @@ round-trip is involved.
 
 ## Demo
 
-Media will be added here. Drop the captured assets into `docs/assets/`:
+A 64-second walkthrough on Windows: right-click an image, choose a target size, and
+watch a JPG go from 346 KB to 93,6 KB, a 100 MB PDF down to 37,7 MB, and a PNG from
+305 KB to 35,4 KB. Everything stays on the machine.
 
-| Asset | Shows |
+<video src="docs/assets/bic-shrink-demo.mp4" controls width="100%"></video>
+
+The clip is 720p H.264 and about 1.7 MB.
+
+| Screenshot | Shows |
 |---|---|
-| `docs/assets/context-menu.png` | Windows context menu with the Compress submenu |
-| `docs/assets/launcher.gif` | DMS launcher: `!shrink 500k <path>` to a finished toast |
-| `docs/assets/drag-drop.gif` | Dragging a file onto the DMS bar pill |
-
-To capture them on a Linux device with DMS running:
-
-```bash
-mkdir -p docs/assets
-```
-
-- **Launcher:** open the shell, type the query below, and record the toast:
-
-  ```text
-  !shrink 500k ~/Downloads/scan.pdf
-  ```
-
-- **Drag-and-drop:** record the bar pill while dropping a PDF onto it.
-- **Context menu:** right-click a PDF in Dolphin or Nautilus, expand the submenu,
-  and take a screenshot.
+| ![Windows context menu with the Compress to submenu](docs/assets/right_click.png) | Right-click a file → **Built-in Compress → To 500 KB / 1 MB / 2 MB / Custom…** |
+| ![Custom target window](docs/assets/GUI_Windows.png) | The Custom window: target size, unit, policy, and the compress button |
 
 ## Highlights
 
