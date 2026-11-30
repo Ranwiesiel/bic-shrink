@@ -11,12 +11,6 @@
 
 <br>
 
-<a href="docs/assets/bic-shrink-demo.mp4"><img src="docs/assets/demo-poster.webp" alt="Built-in Compress demo: JPG 346 KB to 93,6 KB, PDF 100 MB to 37,7 MB, PNG 305 KB to 35,4 KB" width="960"></a>
-
-<sub>▶ <a href="docs/assets/bic-shrink-demo.mp4">Watch the 64-second demo</a> · 720p MP4, 1.7 MB, silent</sub>
-
-<br>
-
 <img src="docs/assets/demo-preview.gif" alt="Animated preview: right-click, choose a target size, and compress a JPG" width="640">
 
 </div>
@@ -31,12 +25,6 @@ when a target cannot be met. Inputs are never overwritten: the result is a new
 host: a 72 KB screenshot reaches 50 KB in about 0.27 s, and a 2.5 MB scanned PDF reaches
 500 KB in about 1.2 s. Time scales with source size and target; no upload or network
 round-trip is involved.
-
-## Demo
-
-The animation above covers the first 28 seconds. The [full clip](docs/assets/bic-shrink-demo.mp4)
-adds a 100 MB PDF compressed to 37,7 MB and a PNG from 305 KB to 35,4 KB. Both the still
-and the animation link to the MP4 — GitHub does not preview inline `<video>` tags.
 
 | Screenshot | Shows |
 |---|---|
