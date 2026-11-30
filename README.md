@@ -217,5 +217,4 @@ integration.
 
 ## Licence
 
-MIT OR Apache-2.0. See `LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE` and
-`THIRD-PARTY-NOTICES.txt`.
+MIT. See `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
