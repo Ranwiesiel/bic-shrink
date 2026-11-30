@@ -1,8 +1,25 @@
+<div align="center">
+
 # bic-shrink
 
-**Built-in Compress** is an offline compressor for PDFs and images that lives in your
-file manager's right-click menu. It shrinks a file to a hard upload limit — 500 KB,
-1 MB, 2 MB, or a size you choose — without sending it anywhere.
+**Built-in Compress** — offline PDF and image compression, right in your file manager.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
+[![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?style=flat-square)](#requirements)
+[![Linux](https://img.shields.io/badge/Linux-DMS_2.1.2-FF9E1B?style=flat-square)](#requirements)
+[![Offline](https://img.shields.io/badge/network-none-0b7f73?style=flat-square)](#highlights)
+
+<br>
+
+<a href="docs/assets/bic-shrink-demo.mp4"><img src="docs/assets/demo-poster.webp" alt="Built-in Compress demo: JPG 346 KB to 93,6 KB, PDF 100 MB to 37,7 MB, PNG 305 KB to 35,4 KB" width="960"></a>
+
+<sub>▶ <a href="docs/assets/bic-shrink-demo.mp4">Watch the 64-second demo</a> · 720p MP4, 1.7 MB, silent</sub>
+
+<br>
+
+<img src="docs/assets/demo-preview.gif" alt="Animated preview: right-click, choose a target size, and compress a JPG" width="640">
+
+</div>
 
 Everything happens on your machine. There is no account, no upload, and no network
 code in the shipped product. It searches for the highest quality that fits the target,
@@ -17,13 +34,9 @@ round-trip is involved.
 
 ## Demo
 
-A 64-second walkthrough on Windows: right-click an image, choose a target size, and
-watch a JPG go from 346 KB to 93,6 KB, a 100 MB PDF down to 37,7 MB, and a PNG from
-305 KB to 35,4 KB. Everything stays on the machine.
-
-<video src="docs/assets/bic-shrink-demo.mp4" controls width="100%"></video>
-
-The clip is 720p H.264 and about 1.7 MB.
+The animation above covers the first 28 seconds. The [full clip](docs/assets/bic-shrink-demo.mp4)
+adds a 100 MB PDF compressed to 37,7 MB and a PNG from 305 KB to 35,4 KB. Both the still
+and the animation link to the MP4 — GitHub does not preview inline `<video>` tags.
 
 | Screenshot | Shows |
 |---|---|
@@ -32,12 +45,20 @@ The clip is 720p H.264 and about 1.7 MB.
 
 ## Highlights
 
-- Compresses PDFs and JPEG / PNG / WebP images to a target size.
-- Searches for the highest quality that fits, with a small safety headroom.
-- Keeps PDF pages and selectable text intact; never converts formats.
-- Auto-detects document vs photo content, with a manual override.
-- Reports honestly when a target is unreachable, including the closest achievable size.
-- Warns before touching signed PDFs or animated WebP files; refuses encrypted PDFs.
+<table>
+<tr>
+<td width="50%" valign="top"><b>Right where you work.</b> Windows right-click menu; on Linux, DMS, Dolphin and Nautilus.</td>
+<td width="50%" valign="top"><b>Hard targets.</b> 500 KB, 1 MB, 2 MB, or any size you type in.</td>
+</tr>
+<tr>
+<td valign="top"><b>Honest search.</b> Highest quality that fits, with a small headroom. If a target is unreachable, you get the closest achievable size.</td>
+<td valign="top"><b>Documents stay documents.</b> PDF pages and selectable text are kept intact; formats are never converted.</td>
+</tr>
+<tr>
+<td valign="top"><b>Content-aware.</b> Detects document vs photo, with a manual override when it guesses wrong.</td>
+<td valign="top"><b>Safe by default.</b> Warns on signed PDFs and animated WebP; refuses encrypted PDFs.</td>
+</tr>
+</table>
 
 ## Requirements
 
