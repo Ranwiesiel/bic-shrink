@@ -276,12 +276,24 @@ pub fn check_versions(cargo: &str, iss: &str, tag: Option<&str>) -> Vec<String> 
     errors
 }
 
-/// Scan text for dev/stale artifact tokens that must never ship.
+/// Scan text for dev/stale artifact markers that must never ship.
+///
+/// Matches specific markers rather than a bare version string: the staged
+/// THIRD-PARTY-NOTICES.txt legitimately lists third-party crates at `0.1.0`.
+/// Matching is case-insensitive so a differently-cased stale name cannot slip
+/// through.
 pub fn scan_text_for_forbidden(text: &str) -> Vec<String> {
-    const FORBIDDEN: &[&str] = &["0.1.0", "dev1", "trust-dev-cert", "d6f197f4"];
+    const FORBIDDEN: &[&str] = &[
+        "bic-win-shell-0.1.0",
+        "version=\"0.1.0",
+        "dev1",
+        "trust-dev-cert",
+        "d6f197f4",
+    ];
+    let lower = text.to_lowercase();
     FORBIDDEN
         .iter()
-        .filter(|needle| text.contains(*needle))
+        .filter(|needle| lower.contains(*needle))
         .map(|needle| format!("forbidden artifact token: {needle}"))
         .collect()
 }
@@ -441,14 +453,21 @@ fn scan_staged_dir(dir: &Path) -> Result<Vec<String>, String> {
             // Read as bytes; scan lossy UTF-8 text for tokens. Binary files that
             // don't contain the tokens as UTF-8 won't match, but our staged
             // manifests/configs are text and names are always scanned.
-            if let Ok(bytes) = fs::read(&path) {
-                let text = String::from_utf8_lossy(&bytes);
-                for hit in scan_text_for_forbidden(&text) {
-                    let msg = format!("{}: {hit}", path.display());
-                    if !hits.contains(&msg) {
-                        hits.push(msg);
+            // Fail closed: an unreadable staged file is reported, never skipped.
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    for hit in scan_text_for_forbidden(&text) {
+                        let msg = format!("{}: {hit}", path.display());
+                        if !hits.contains(&msg) {
+                            hits.push(msg);
+                        }
                     }
                 }
+                Err(err) => hits.push(format!(
+                    "{}: cannot read staged file: {err}",
+                    path.display()
+                )),
             }
         }
     }
@@ -1307,7 +1326,29 @@ mod tests {
     #[test]
     fn staged_scan_flags_dev_artifacts() {
         let hits = scan_text_for_forbidden("bic-win-shell-0.1.0-dev1.dll");
-        assert!(hits.iter().any(|h| h.contains("0.1.0")));
+        assert!(hits.iter().any(|h| h.contains("bic-win-shell-0.1.0")));
+        assert!(hits.iter().any(|h| h.contains("dev1")));
+    }
+
+    #[test]
+    fn staged_scan_ignores_third_party_versions() {
+        // THIRD-PARTY-NOTICES.txt legitimately lists crates at 0.1.0.
+        let notices = "byteorder-lite 0.1.0 - Unlicense OR MIT\n\
+                       simd_helpers 0.1.0 - MIT\n\
+                       unicode-vo 0.1.0 - MIT/Apache-2.0\n\
+                       xmlwriter 0.1.0 - MIT\n";
+        assert!(scan_text_for_forbidden(notices).is_empty());
+        assert!(scan_text_for_forbidden("Version=\"1.0.0.0\"").is_empty());
+    }
+
+    #[test]
+    fn staged_scan_is_case_insensitive() {
+        let hits = scan_text_for_forbidden("TRUST-DEV-CERT.PS1");
+        assert!(hits.iter().any(|h| h.contains("trust-dev-cert")));
+        let hits = scan_text_for_forbidden("VERSION=\"0.1.0.0\"");
+        assert!(hits.iter().any(|h| h.contains("version=\"0.1.0")));
+        let hits = scan_text_for_forbidden("D6F197F4-302B-4BDA-9C9B-BD6300C919D3");
+        assert!(hits.iter().any(|h| h.contains("d6f197f4")));
     }
 
     #[test]

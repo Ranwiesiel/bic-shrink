@@ -101,13 +101,18 @@ if ($Preview) {
 }
 
 # --- Live path ---------------------------------------------------------------
-# Stop bic-gui processes.
+# Stop bic-gui processes. Stop-Process is asynchronous, so wait (bounded) for
+# each process to exit before touching the package or its files.
 Get-Process -Name 'bic-gui' -ErrorAction SilentlyContinue | ForEach-Object {
-    try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch { }
+    try {
+        Stop-Process -Id $_.Id -Force -ErrorAction Stop
+        Wait-Process -Id $_.Id -Timeout 10 -ErrorAction SilentlyContinue
+    } catch { }
 }
 
 $mode = 'legacy'
 $registered = $false
+$registrationError = $null
 
 if (-not $SimulateRegistrationFailure) {
     try {
@@ -117,7 +122,9 @@ if (-not $SimulateRegistrationFailure) {
         if ($null -ne $installed -and $null -ne $installed.Version -and $null -ne $newVersion) {
             try {
                 $installedVersion = [Version]$installed.Version
-                if ($installedVersion -gt $newVersion) { $doDowngrade = $true }
+                # §4.3: lower OR equal deregisters first; only a strictly
+                # higher installed version takes the in-place add path.
+                if ($installedVersion -ge $newVersion) { $doDowngrade = $true }
             } catch {
                 # If version parsing fails, prefer the safe in-place add attempt.
                 $doDowngrade = $false
@@ -136,6 +143,7 @@ if (-not $SimulateRegistrationFailure) {
         $registered = $true
     } catch {
         $registered = $false
+        $registrationError = $_.Exception.Message
     }
 }
 
@@ -146,6 +154,26 @@ if (-not $registered) {
         throw "install-menu.ps1: legacy fallback register.ps1 failed with code $LASTEXITCODE"
     }
     $mode = 'legacy'
+
+    # The installer runs this script with runhidden, so stdout is not visible:
+    # explain the fallback in a dialog the user can actually see.
+    $detail = if ($registrationError) {
+        $registrationError
+    } elseif ($SimulateRegistrationFailure) {
+        'registration was simulated to fail'
+    } else {
+        'registration failed'
+    }
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        [void][System.Windows.Forms.MessageBox]::Show(
+            ("The modern Built-in Compress menu could not be registered, so the legacy menu was installed instead.`n`nYou will find it under 'Show more options' (Shift+F10 or right-click > Show more options).`n`nDetails: " + $detail),
+            'Built-in Compress',
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Information)
+    } catch {
+        Write-Output ("install: legacy-fallback message failed: " + $_.Exception.Message)
+    }
 }
 
 Set-MenuMode -Mode $mode

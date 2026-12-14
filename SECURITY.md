@@ -19,6 +19,10 @@ Include a clear description, affected version, reproduction steps or proof of co
 
 The shipped product has no network code. Compression runs locally: `bic-core` is platform-neutral (no subprocess network, no OS threads, no platform branches) and is checked against `wasm32-unknown-unknown` as an enforceable purity gate. The CLI/GUI/shell integrations do not upload files or contact network services.
 
+### Instance lock
+
+The single-instance guard is a cross-process file lock (`BIC_LOCK_PATH`, default under the per-user runtime directory) rather than a Windows named mutex. This is a deliberate 1.0 deviation from the original design: the file lock is portable across Windows and Unix, is released by the OS on process exit, and keeps the documented behavior (a second launch waits up to 120 s, then reports that another job is running; the CLI exits 3). It coordinates concurrent jobs; it is not a security boundary.
+
 ### Windows publisher certificate (self-signed)
 
 Windows release artifacts are signed with a self-signed code-signing certificate:

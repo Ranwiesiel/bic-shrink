@@ -40,6 +40,8 @@ struct Case {
 /// page-count check, which reads the produced file) have finished.
 fn run_bic(case: &Case, out_dir: &Path) -> Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_bic"))
+        // Isolate the instance lock from a running bic-gui on the dev machine.
+        .env("BIC_LOCK_PATH", out_dir.join("bic-test.lock"))
         .args([
             "compress",
             "--target",

@@ -127,7 +127,7 @@ The `msix` attributes must match `Identity/@Publisher`, `Identity/@Name`, and
 
 Prepare a staging directory containing the built binaries, the stamped
 `AppxManifest.xml`, `Assets\` (exact casing), the registration/install scripts,
-`expected-signer.txt`, and `THIRD-PARTY-NOTICES.txt`. Do not place the signed
+`expected-signer.txt`, `THIRD-PARTY-NOTICES.txt`, and `LICENSE`. Do not place the signed
 `.msix` inside the staging directory (MakeAppx packs every file under staging).
 
 Sign the binaries and package with the release certificate:
@@ -178,8 +178,12 @@ never copies from or modifies a source file.
    signed chain, code-signing-only EKU, and `CA:false`, then adds the cert to
    `LocalMachine\TrustedPeople` only. It never touches `Root`, `AuthRoot`, or
    `CA`.
-4. Runs `uninstall-menu.ps1` with `-NoExplorerRestart` to clean previous
-   registration, then `install-menu.ps1 -InstallDir ... -Package ... -ExpectedSignerFile ...`.
+4. Runs `uninstall-menu.ps1` with `-NoExplorerRestart -KeepCertificate` to
+   clean the previous registration without dropping trust the user already
+   granted (only a real uninstall removes the pinned certificate), then
+   `install-menu.ps1 -InstallDir ... -Package ... -ExpectedSignerFile ...`.
+   Inno's `[InstallDelete]` also removes files that 0.x left in `{app}`
+   (`bic-win-shell-0.1.0-dev1.dll`, `trust-dev-cert.ps1`).
 5. `install-menu.ps1` registers the sparse package for the installing account.
    In the installer flow this is a reinstall (step 4 removes the previous
    registration first). When run standalone, `install-menu.ps1` upgrades in place
@@ -253,7 +257,13 @@ with `taskkill /f /im dllhost.exe` and then restart Explorer.
 ## Certificate removal
 
 The uninstaller removes the pinned thumbprint from `LocalMachine\TrustedPeople`
-and `CurrentUser\TrustedPeople`. Manual removal (PowerShell, elevated):
+and `CurrentUser\TrustedPeople`. It does not remove certificates trusted by
+older development builds: 0.x shipped `trust-dev-cert.ps1`, which trusted the
+dev-signed package's certificate (also subject `CN=Ronggo`, but a different
+thumbprint). After upgrading from 0.x, remove leftover `CN=Ronggo`
+certificates whose thumbprint is not the pinned one with `certmgr.msc` (or the
+equivalent PowerShell store API). Manual removal of the pinned certificate
+(PowerShell, elevated):
 
 ```powershell
 $thumb = '834A05506F3367EBA20B3096AD9DA5DB6374CA58'

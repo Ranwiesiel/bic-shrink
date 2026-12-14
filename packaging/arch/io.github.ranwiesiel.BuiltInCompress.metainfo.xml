@@ -34,6 +34,16 @@
   </keywords>
   <url type="homepage">https://github.com/Ranwiesiel/bic-shrink</url>
   <url type="bugtracker">https://github.com/Ranwiesiel/bic-shrink/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The Built-in Compress GUI on Windows</caption>
+      <image>https://raw.githubusercontent.com/Ranwiesiel/bic-shrink/main/docs/assets/GUI_Windows.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The shell context menu entry</caption>
+      <image>https://raw.githubusercontent.com/Ranwiesiel/bic-shrink/main/docs/assets/right_click.png</image>
+    </screenshot>
+  </screenshots>
   <developer id="io.github.ranwiesiel">
     <name>Ranwiesiel</name>
   </developer>

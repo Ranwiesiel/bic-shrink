@@ -265,6 +265,7 @@ try {
         Assert-Contains $iss 'trust-package-signer.ps1' 'installer signer trust script'
         Assert-Contains $iss 'expected-signer.txt' 'installer expected signer file'
         Assert-Contains $iss 'THIRD-PARTY-NOTICES.txt' 'installer third-party notices'
+        Assert-Contains $iss 'Source: {#Staging}\LICENSE; DestDir: {app};' 'installer stages LICENSE'
         Assert-Contains $iss 'TrustConsent' 'installer trust consent gate'
         Assert-Absent $iss 'Values[0] := True' 'installer consent defaults unchecked'
         Assert-Contains $iss 'bic.exe' 'installer bic.exe staged'
@@ -273,14 +274,17 @@ try {
         Assert-Contains $iss 'bic_win_shell.dll' 'installer cargo DLL name'
         Assert-Contains $iss 'DestName: bic-win-shell.dll' 'installer version-free release DLL DestName'
         Assert-Contains $iss 'DestName: bic-win-shell-dev.dll' 'installer version-free dev DLL DestName'
-        Assert-Absent $iss 'bic-win-shell-0.1.0-dev1.dll' 'installer stale versioned DLL name'
+        Assert-Absent $iss 'Source: {#Staging}\bic-win-shell-0.1.0-dev1.dll' 'installer stale versioned DLL name'
+        Assert-Contains $iss 'Type: files; Name: "{app}\bic-win-shell-0.1.0-dev1.dll"' 'installer deletes stale versioned DLL'
         Assert-Contains $iss 'DestName:' 'installer staged copy-rename'
         Assert-Contains $iss 'AppxManifest.xml' 'installer staged manifest'
         Assert-Contains $iss '{#PackageDir}\BuiltInCompress.msix' 'installer signed package from sibling output'
         # Manifest references Assets\... with a backslash: preserve exact casing.
         Assert-Contains $iss 'Assets\' 'installer Assets directory casing'
         Assert-Absent $iss 'assets\' 'installer lowercase assets path'
-        Assert-Absent $iss 'trust-dev-cert' 'installer no trust-dev-cert'
+        Assert-Absent $iss '-File ""{app}\trust-dev-cert.ps1""' 'installer no trust-dev-cert invocation'
+        Assert-Contains $iss 'Type: files; Name: "{app}\trust-dev-cert.ps1"' 'installer deletes old dev trust script'
+        Assert-Contains $iss '-KeepCertificate' 'installer cleanup keeps certificate'
 
         # No source-tree mutation or external copy commands: staged artifacts only.
         foreach ($forbidden in @('robocopy', 'xcopy', 'Copy-Item', 'Set-Content', 'Set-Item', 'Move-Item', 'Rename-Item', 'reg add')) {

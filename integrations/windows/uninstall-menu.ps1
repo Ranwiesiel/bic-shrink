@@ -4,7 +4,8 @@
 # Removes the sparse package if present, unregisters legacy keys, removes the
 # pinned certificate thumbprint from TrustedPeople stores, and deletes the
 # HKLM\SOFTWARE\BuiltInCompress key. Leaves %APPDATA%\BuiltInCompress.
-# -Preview prints the steps and exits before any live write.
+# -Preview prints the steps and exits before any live write. -KeepCertificate
+# skips certificate removal (installer upgrade cleanup only).
 param(
     [Parameter(Mandatory = $true)]
     [ValidateNotNullOrEmpty()]
@@ -17,7 +18,10 @@ param(
     [string]$ExpectedSignerFile,
 
     [switch]$Preview,
-    [switch]$NoExplorerRestart
+    [switch]$NoExplorerRestart,
+    # Installer pre-install cleanup only: keep the pinned certificate so an
+    # upgrade does not silently remove trust the user already granted.
+    [switch]$KeepCertificate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -38,13 +42,26 @@ function Get-ExpectedSignerThumbprint {
     return $thumbprint
 }
 
-# Validate expected signer file up front (clear message naming the missing file).
-$thumbprint = Get-ExpectedSignerThumbprint -Path $ExpectedSignerFile
+# Validate expected signer file up front, but never abort the uninstall on it:
+# a missing or malformed file only skips certificate removal.
+$thumbprint = $null
+$signerWarning = $null
+try {
+    $thumbprint = Get-ExpectedSignerThumbprint -Path $ExpectedSignerFile
+} catch {
+    $signerWarning = "uninstall: cert-skip (expected signer unavailable): $($_.Exception.Message)"
+}
 
 if ($Preview) {
     Write-Output ("uninstall: no-package (remove if present: " + $PackageName + ")")
     Write-Output ("uninstall: legacy-keys - unregister.ps1 -InstallDir '" + $InstallDir + "'")
-    Write-Output ("uninstall: cert-thumbprint " + $thumbprint + " from LocalMachine\TrustedPeople,CurrentUser\TrustedPeople")
+    if ($KeepCertificate) {
+        Write-Output 'uninstall: cert-keep (-KeepCertificate)'
+    } elseif ($null -ne $thumbprint) {
+        Write-Output ("uninstall: cert-thumbprint " + $thumbprint + " from LocalMachine\TrustedPeople,CurrentUser\TrustedPeople")
+    } else {
+        Write-Output $signerWarning
+    }
     Write-Output 'uninstall: delete HKLM:\SOFTWARE\BuiltInCompress'
     Write-Output 'uninstall: preserve %APPDATA%\BuiltInCompress'
     if (-not $NoExplorerRestart) {
@@ -57,10 +74,18 @@ if ($Preview) {
 
 # --- Live path ---------------------------------------------------------------
 $warnings = New-Object 'System.Collections.Generic.List[string]'
+if ($null -ne $signerWarning) {
+    Write-Output $signerWarning
+    $warnings.Add($signerWarning) | Out-Null
+}
 
-# Stop bic-gui before removing the package.
+# Stop bic-gui before removing the package. Stop-Process is asynchronous, so
+# wait (bounded) for each process to exit before removing its files.
 Get-Process -Name 'bic-gui' -ErrorAction SilentlyContinue | ForEach-Object {
-    try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch { }
+    try {
+        Stop-Process -Id $_.Id -Force -ErrorAction Stop
+        Wait-Process -Id $_.Id -Timeout 10 -ErrorAction SilentlyContinue
+    } catch { }
 }
 
 # Remove the package if present.
@@ -97,27 +122,34 @@ if (Test-Path -LiteralPath $unregisterLegacy -PathType Leaf) {
 }
 
 # Remove the pinned certificate thumbprint from TrustedPeople stores.
-# This runs even if package removal or unregistration failed.
-foreach ($location in @('LocalMachine', 'CurrentUser')) {
-    try {
-        $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPeople', $location)
-        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+# This runs even if package removal or unregistration failed, unless the
+# installer's pre-install cleanup asked to keep it for the upgrade.
+if ($KeepCertificate) {
+    Write-Output 'uninstall: cert-keep (-KeepCertificate)'
+} elseif ($null -eq $thumbprint) {
+    Write-Output 'uninstall: cert-skip (no pinned thumbprint)'
+} else {
+    foreach ($location in @('LocalMachine', 'CurrentUser')) {
         try {
-            $matches = @($store.Certificates | Where-Object { [string]::Equals($_.Thumbprint, $thumbprint, [System.StringComparison]::OrdinalIgnoreCase) })
-            foreach ($m in $matches) {
-                $store.Remove($m)
-                Write-Output ("uninstall: removed thumbprint " + $thumbprint + " from " + $location + "\TrustedPeople")
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPeople', $location)
+            $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+            try {
+                $matches = @($store.Certificates | Where-Object { [string]::Equals($_.Thumbprint, $thumbprint, [System.StringComparison]::OrdinalIgnoreCase) })
+                foreach ($m in $matches) {
+                    $store.Remove($m)
+                    Write-Output ("uninstall: removed thumbprint " + $thumbprint + " from " + $location + "\TrustedPeople")
+                }
+                if ($matches.Count -eq 0) {
+                    Write-Output ("uninstall: no-cert " + $thumbprint + " in " + $location + "\TrustedPeople")
+                }
+            } finally {
+                $store.Close()
             }
-            if ($matches.Count -eq 0) {
-                Write-Output ("uninstall: no-cert " + $thumbprint + " in " + $location + "\TrustedPeople")
-            }
-        } finally {
-            $store.Close()
+        } catch {
+            $msg = "uninstall: cert-skip " + $location + "\TrustedPeople: " + $_.Exception.Message
+            Write-Output $msg
+            $warnings.Add($msg) | Out-Null
         }
-    } catch {
-        $msg = "uninstall: cert-skip " + $location + "\TrustedPeople: " + $_.Exception.Message
-        Write-Output $msg
-        $warnings.Add($msg) | Out-Null
     }
 }
 

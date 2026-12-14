@@ -112,6 +112,20 @@ try {
         Assert-Contains $r3.Output 'uninstall: legacy-keys' 'uninstall preview legacy-keys'
         Assert-NotContains $r3.Output 'LIVE CALL' 'uninstall preview no live call'
 
+        # Case 3b: -KeepCertificate keeps trust during the installer's upgrade cleanup.
+        $r3b = Invoke-ScriptWithShadows -ScriptPath $uninstallScript -Arguments @('-InstallDir', $fakeInstall, '-PackageName', 'BuiltInCompress__NoSuchPackage__', '-ExpectedSignerFile', $expectedSigner, '-Preview', '-KeepCertificate')
+        if ($r3b.ExitCode -ne 0) { Add-Failure "FAIL [uninstall keep-cert exit]: expected 0, got $($r3b.ExitCode). Output:`n$($r3b.Output)" }
+        Assert-Contains $r3b.Output 'uninstall: cert-keep' 'uninstall preview keep certificate'
+        Assert-NotContains $r3b.Output 'cert-thumbprint' 'uninstall preview keep certificate skips removal'
+
+        # Case 3c: a missing signer file warns and skips certificate removal
+        # instead of aborting the uninstall; the rest of the cleanup continues.
+        $missingSigner = Join-Path $tempRoot 'missing-expected-signer.txt'
+        $r3c = Invoke-ScriptWithShadows -ScriptPath $uninstallScript -Arguments @('-InstallDir', $fakeInstall, '-PackageName', 'BuiltInCompress__NoSuchPackage__', '-ExpectedSignerFile', $missingSigner, '-NoExplorerRestart')
+        Assert-Contains $r3c.Output 'uninstall: cert-skip (expected signer unavailable)' 'uninstall missing signer warns'
+        Assert-Contains $r3c.Output 'HKLM:\SOFTWARE\BuiltInCompress' 'uninstall missing signer continues past parse'
+        if ($r3c.ExitCode -ne 1) { Add-Failure "FAIL [uninstall missing signer exit]: expected 1 (warning), got $($r3c.ExitCode). Output:`n$($r3c.Output)" }
+
         # Case 4: install-menu.ps1 without -ExpectedSignerFile exits non-zero naming the missing file.
         $r4 = Invoke-ScriptWithShadows -ScriptPath $installScript -Arguments @('-InstallDir', $fakeInstall, '-Package', $fakePackage, '-Preview')
         if ($r4.ExitCode -eq 0) { Add-Failure "FAIL [install missing signer exit]: expected non-zero, got 0. Output:`n$($r4.Output)" }

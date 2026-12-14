@@ -289,8 +289,10 @@ fn start_job(
         match InstanceGuard::try_acquire_at(default_lock_path()) {
             Ok(Some(guard)) => {
                 *lock.instance.borrow_mut() = Some(guard);
-                // A direct acquisition ends any earlier wait state.
-                lock.wait.borrow_mut().end();
+                // The parked launch is superseded by this one: a leftover
+                // `pending` would keep the "waiting" text and the disabled
+                // Compress button stuck forever.
+                *lock.pending.borrow_mut() = None;
             }
             Ok(None) => {
                 // Another process holds the lock: park the launch (the
@@ -312,6 +314,9 @@ fn start_job(
             }
         }
     }
+    // A job is starting, so no launch is parked and any earlier give-up state
+    // is over: end the wait whether the lock was just taken or already held.
+    lock.wait.borrow_mut().end();
     {
         let mut ui = ui.borrow_mut();
         ui.final_report = None;

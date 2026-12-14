@@ -97,6 +97,7 @@ jobs:
             Copy-Item (Join-Path "integrations/windows" $name) -Destination (Join-Path $staging $name) -Force
           }
           Copy-Item "THIRD-PARTY-NOTICES.txt" -Destination (Join-Path $staging "THIRD-PARTY-NOTICES.txt") -Force
+          Copy-Item "LICENSE" -Destination (Join-Path $staging "LICENSE") -Force
 
           cargo xtask stamp-manifest --mode release --publisher "CN=Ronggo" --out (Join-Path $staging "AppxManifest.xml")
 
@@ -194,6 +195,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path $root | Out-Null
           Copy-Item "target/release/bic.exe" -Destination $root -Force
           Copy-Item "target/release/bic-gui.exe" -Destination $root -Force
+          Copy-Item "target/release/bic_win_shell.dll" -Destination (Join-Path $root "bic-win-shell.dll") -Force
+          foreach ($name in @(
+            "register.ps1","unregister.ps1","register-sparse.ps1","unregister-sparse.ps1",
+            "trust-package-signer.ps1","install-menu.ps1","uninstall-menu.ps1","expected-signer.txt"
+          )) {
+            Copy-Item (Join-Path "integrations/windows" $name) -Destination (Join-Path $root $name) -Force
+          }
           Copy-Item "LICENSE" -Destination $root -Force
           Copy-Item "THIRD-PARTY-NOTICES.txt" -Destination $root -Force
           Copy-Item "README.md" -Destination $root -Force
@@ -210,6 +218,7 @@ jobs:
           Copy-Item "integrations/windows/output/BuiltInCompress-setup.exe" -Destination (Join-Path $out "BuiltInCompress-setup-$ver.exe") -Force
           Copy-Item "integrations/windows/output/BuiltInCompress.msix" -Destination (Join-Path $out "BuiltInCompress-$ver-x64.msix") -Force
           Copy-Item "integrations/windows/output/built-in-compress-$ver-windows-x64.zip" -Destination $out -Force
+          Copy-Item "THIRD-PARTY-NOTICES.txt" -Destination $out -Force
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -256,12 +265,17 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --locked -p bic-cli -p bic-gui
 
+      - name: Validate AppStream metadata
+        run: appstreamcli validate --no-net packaging/arch/io.github.ranwiesiel.BuiltInCompress.metainfo.xml
+
       - name: Build Linux tarball
         run: |
           VER="${GITHUB_REF_NAME#v}"
           mkdir -p dist/built-in-compress-${VER}-x86_64
           cp target/release/bic dist/built-in-compress-${VER}-x86_64/
           cp target/release/bic-gui dist/built-in-compress-${VER}-x86_64/
+          cp packaging/arch/built-in-compress.desktop dist/built-in-compress-${VER}-x86_64/
+          cp packaging/arch/io.github.ranwiesiel.BuiltInCompress.metainfo.xml dist/built-in-compress-${VER}-x86_64/
           cp LICENSE THIRD-PARTY-NOTICES.txt README.md dist/built-in-compress-${VER}-x86_64/
           tar -C dist -czf dist/built-in-compress-${VER}-x86_64.tar.gz built-in-compress-${VER}-x86_64
 
@@ -345,5 +359,6 @@ jobs:
             release-artifacts/built-in-compress-*-x86_64.tar.gz
             release-artifacts/PKGBUILD
             release-artifacts/.SRCINFO
+            release-artifacts/THIRD-PARTY-NOTICES.txt
             release-artifacts/SHA256SUMS
           fail_on_unmatched_files: true
