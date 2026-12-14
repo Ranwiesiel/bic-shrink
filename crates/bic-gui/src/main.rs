@@ -251,6 +251,14 @@ struct LockWait {
     abandoned: bool,
 }
 
+impl LockWait {
+    /// End the wait: nothing is parked and there is no give-up.
+    fn end(&mut self) {
+        self.since = None;
+        self.abandoned = false;
+    }
+}
+
 /// Lock-related shared state: the held instance guard, the launch parked
 /// while another process holds the lock, and the wait anchor.
 struct LockState {
@@ -281,6 +289,8 @@ fn start_job(
         match InstanceGuard::try_acquire_at(default_lock_path()) {
             Ok(Some(guard)) => {
                 *lock.instance.borrow_mut() = Some(guard);
+                // A direct acquisition ends any earlier wait state.
+                lock.wait.borrow_mut().end();
             }
             Ok(None) => {
                 // Another process holds the lock: park the launch (the
@@ -288,12 +298,11 @@ fn start_job(
                 if lock.pending.borrow().is_none() {
                     *lock.pending.borrow_mut() = Some(launch);
                 }
-                if lock.wait.borrow().since.is_none() {
-                    *lock.wait.borrow_mut() = LockWait {
-                        since: Some(Instant::now()),
-                        abandoned: false,
-                    };
-                }
+                // A new park supersedes any earlier (abandoned) wait state.
+                *lock.wait.borrow_mut() = LockWait {
+                    since: Some(Instant::now()),
+                    abandoned: false,
+                };
                 app.set_stage_text("Another compression is running. Waiting…".into());
                 return;
             }
@@ -587,8 +596,7 @@ fn main() {
                         }
                     }
                     // The wait is over; forget its anchor.
-                    let mut wait = pump_lock.wait.borrow_mut();
-                    wait.since = None;
+                    pump_lock.wait.borrow_mut().end();
                 }
             }
             if pump_lock
