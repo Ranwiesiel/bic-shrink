@@ -12,6 +12,15 @@ jobs:
       run:
         shell: pwsh
     steps:
+      # corpus/long/... is a deliberately deep fixture (314 chars relative), so
+      # a checkout under D:\a\<repo>\<repo> exceeds MAX_PATH. Both settings must
+      # be in place before checkout, hence this step above it.
+      - name: Enable Windows long paths
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git config --global core.longpaths true
+          reg add 'HKLM\SYSTEM\CurrentControlSet\Control\FileSystem' /v LongPathsEnabled /t REG_DWORD /d 1 /f
+
       - name: Checkout
         uses: actions/checkout@v4
 
