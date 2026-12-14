@@ -41,10 +41,13 @@ Source: {#Staging}\register.ps1; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\unregister.ps1; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\register-sparse.ps1; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\unregister-sparse.ps1; DestDir: {app}; Flags: ignoreversion
+; Trust the dev signer before Add-AppxPackage runs on a fresh device.
+Source: {#Staging}\trust-dev-cert.ps1; DestDir: {app}; Flags: ignoreversion
 
 [Run]
 ; R3: elevated install removes the legacy M3a verbs, then registers sparse.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\unregister.ps1"" -InstallDir ""{app}"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Removing legacy menu verbs"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-dev-cert.ps1"" -Package ""{app}\BuiltInCompress.msix"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting dev signing certificate"
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-sparse.ps1"" -Manifest ""{app}\BuiltInCompress.msix"" -ExternalLocation ""{app}"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Registering sparse package"
 
 [UninstallRun]

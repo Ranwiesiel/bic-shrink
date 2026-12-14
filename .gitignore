@@ -4,3 +4,5 @@
 .superpowers/
 __pycache__/
 *.pyc
+/integrations/windows/staging/
+/integrations/windows/output/
