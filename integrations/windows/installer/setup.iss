@@ -55,10 +55,11 @@ Name: "{autoprograms}\Built-in Compress"; Filename: "{app}\bic-gui.exe"
 
 [Run]
 ; Cleanup previous registration, then trust the signer and install the menu.
-; Trust and registration are gated by consent so the package is never registered untrusted.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1"" -InstallDir ""{app}"" -PackageName BuiltInCompress -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Removing previous Built-in Compress registration"; Check: TrustConsent
+; Trust is gated by consent; install-menu always runs so a declined consent
+; falls back to the legacy registry menu (keeping the product usable).
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1"" -InstallDir ""{app}"" -PackageName BuiltInCompress -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Removing previous Built-in Compress registration"
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-package-signer.ps1"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting package signing certificate"; Check: TrustConsent
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1"" -InstallDir ""{app}"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing Built-in Compress menu"; Check: TrustConsent
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1"" -InstallDir ""{app}"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing Built-in Compress menu"
 
 [UninstallRun]
 ; Uninstall reverses package registration, legacy keys, and pinned certificate trust.
@@ -76,7 +77,6 @@ begin
     'This installer will trust a self-signed certificate for Built-in Compress on this PC. Thumbprint: 834A05506F3367EBA20B3096AD9DA5DB6374CA58.',
     False, False);
   TrustPage.Add('Trust the Built-in Compress signing certificate on this PC');
-  TrustPage.Values[0] := True;
 end;
 
 function TrustConsent: Boolean;

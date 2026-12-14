@@ -16,7 +16,8 @@ param(
 
     [string]$ExpectedSignerFile,
 
-    [switch]$Preview
+    [switch]$Preview,
+    [switch]$NoExplorerRestart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,26 +41,39 @@ function Get-ExpectedSignerThumbprint {
 # Validate expected signer file up front (clear message naming the missing file).
 $thumbprint = Get-ExpectedSignerThumbprint -Path $ExpectedSignerFile
 
-$pkg = Get-AppxPackage -Name $PackageName -ErrorAction SilentlyContinue | Select-Object -First 1
-
 if ($Preview) {
-    if ($null -eq $pkg) {
-        Write-Output ("uninstall: no-package (" + $PackageName + ")")
-    } else {
-        Write-Output ("uninstall: package Remove-AppxPackage -Package '" + $pkg.PackageFullName + "'")
-    }
+    Write-Output ("uninstall: no-package (remove if present: " + $PackageName + ")")
     Write-Output ("uninstall: legacy-keys - unregister.ps1 -InstallDir '" + $InstallDir + "'")
     Write-Output ("uninstall: cert-thumbprint " + $thumbprint + " from LocalMachine\TrustedPeople,CurrentUser\TrustedPeople")
     Write-Output 'uninstall: delete HKLM:\SOFTWARE\BuiltInCompress'
     Write-Output 'uninstall: preserve %APPDATA%\BuiltInCompress'
+    if (-not $NoExplorerRestart) {
+        Write-Output 'uninstall: restart-explorer once'
+    } else {
+        Write-Output 'uninstall: restart-explorer skipped (-NoExplorerRestart)'
+    }
     exit 0
 }
 
 # --- Live path ---------------------------------------------------------------
+$warnings = New-Object 'System.Collections.Generic.List[string]'
+
+# Stop bic-gui before removing the package.
+Get-Process -Name 'bic-gui' -ErrorAction SilentlyContinue | ForEach-Object {
+    try { Stop-Process -Id $_.Id -Force -ErrorAction Stop } catch { }
+}
+
 # Remove the package if present.
+$pkg = Get-AppxPackage -Name $PackageName -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($null -ne $pkg) {
-    Remove-AppxPackage -Package $pkg.PackageFullName
-    Write-Output ("uninstall: package-removed " + $pkg.PackageFullName)
+    try {
+        Remove-AppxPackage -Package $pkg.PackageFullName
+        Write-Output ("uninstall: package-removed " + $pkg.PackageFullName)
+    } catch {
+        $msg = "uninstall: package-remove-failed: $($_.Exception.Message)"
+        Write-Output $msg
+        $warnings.Add($msg) | Out-Null
+    }
 } else {
     Write-Output ("uninstall: no-package (" + $PackageName + ")")
 }
@@ -67,18 +81,23 @@ if ($null -ne $pkg) {
 # Remove legacy registry keys (unregister.ps1 handles absent keys cleanly).
 $unregisterLegacy = Join-Path $InstallDir 'unregister.ps1'
 if (Test-Path -LiteralPath $unregisterLegacy -PathType Leaf) {
-    & $unregisterLegacy -InstallDir $InstallDir
-    if ($LASTEXITCODE -ne 0) {
-        throw "uninstall-menu.ps1: unregister.ps1 failed with code $LASTEXITCODE"
+    try {
+        & $unregisterLegacy -InstallDir $InstallDir
+        if ($LASTEXITCODE -ne 0) {
+            throw "unregister.ps1 exited with code $LASTEXITCODE"
+        }
+        Write-Output ("uninstall: legacy-keys - unregister.ps1 -InstallDir '" + $InstallDir + "'")
+    } catch {
+        $msg = "uninstall: legacy-keys-failed: $($_.Exception.Message)"
+        Write-Output $msg
+        $warnings.Add($msg) | Out-Null
     }
 } else {
-    # Fallback: try to remove keys directly is not our job; unregister.ps1 is the
-    # single source of truth. Report and continue.
     Write-Output ("uninstall: legacy-keys skipped (missing " + $unregisterLegacy + ")")
 }
-Write-Output ("uninstall: legacy-keys - unregister.ps1 -InstallDir '" + $InstallDir + "'")
 
 # Remove the pinned certificate thumbprint from TrustedPeople stores.
+# This runs even if package removal or unregistration failed.
 foreach ($location in @('LocalMachine', 'CurrentUser')) {
     try {
         $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPeople', $location)
@@ -96,18 +115,39 @@ foreach ($location in @('LocalMachine', 'CurrentUser')) {
             $store.Close()
         }
     } catch {
-        # Missing store/access is non-fatal during uninstall; report and continue.
-        Write-Output ("uninstall: cert-skip " + $location + "\TrustedPeople: " + $_.Exception.Message)
+        $msg = "uninstall: cert-skip " + $location + "\TrustedPeople: " + $_.Exception.Message
+        Write-Output $msg
+        $warnings.Add($msg) | Out-Null
     }
 }
 
 # Delete HKLM\SOFTWARE\BuiltInCompress; leave %APPDATA%\BuiltInCompress.
+# This runs even if package removal or unregistration failed.
 $settingsKey = 'HKLM:\SOFTWARE\BuiltInCompress'
-if (Test-Path -LiteralPath $settingsKey) {
-    Remove-Item -LiteralPath $settingsKey -Recurse -Force -ErrorAction Stop
-    Write-Output 'uninstall: deleted HKLM:\SOFTWARE\BuiltInCompress'
+try {
+    if (Test-Path -LiteralPath $settingsKey) {
+        Remove-Item -LiteralPath $settingsKey -Recurse -Force -ErrorAction Stop
+        Write-Output 'uninstall: deleted HKLM:\SOFTWARE\BuiltInCompress'
+    } else {
+        Write-Output 'uninstall: no-settings-key HKLM:\SOFTWARE\BuiltInCompress'
+    }
+} catch {
+    $msg = "uninstall: settings-key-failed: $($_.Exception.Message)"
+    Write-Output $msg
+    $warnings.Add($msg) | Out-Null
+}
+
+if (-not $NoExplorerRestart) {
+    Get-Process -Name 'explorer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Process -FilePath 'explorer.exe' -ErrorAction SilentlyContinue
+    Write-Output 'uninstall: explorer-restarted'
 } else {
-    Write-Output 'uninstall: no-settings-key HKLM:\SOFTWARE\BuiltInCompress'
+    Write-Output 'uninstall: explorer-restart-skipped'
+}
+
+if ($warnings.Count -gt 0) {
+    [Console]::Error.WriteLine("uninstall-menu.ps1: completed with $($warnings.Count) warning(s)")
+    exit 1
 }
 
 exit 0

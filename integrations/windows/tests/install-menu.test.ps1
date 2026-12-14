@@ -27,21 +27,9 @@ function Assert-NotContains {
     }
 }
 
-# Shadows: these must never be called from a -Preview invocation. They throw
-# LIVE CALL if the scripts fall through to a live cmdlet.
-function Add-AppxPackage {
-    param([string]$Path, [string]$ExternalLocation)
-    throw 'LIVE CALL: Add-AppxPackage'
-}
-function Remove-AppxPackage {
-    param([string]$Package)
-    throw 'LIVE CALL: Remove-AppxPackage'
-}
-function Stop-Process {
-    [CmdletBinding()]
-    param([Parameter(ValueFromRemainingArguments = $true)]$Rest)
-    throw 'LIVE CALL: Stop-Process'
-}
+# NOTE: LIVE CALL shadows are injected inside the child-process wrapper below
+# (Add-AppxPackage, Remove-AppxPackage, Stop-Process, New-Item,
+# New-ItemProperty, Remove-Item, Remove-ItemProperty) so -Preview is proven inert.
 
 function Invoke-ScriptWithShadows {
     param(
@@ -53,7 +41,11 @@ function Invoke-ScriptWithShadows {
     $wrapper = Join-Path $script:tempRoot ('wrapper-' + [guid]::NewGuid().ToString('N') + '.ps1')
     $shadowBlock = "function Add-AppxPackage { param([string]`$Path,[string]`$ExternalLocation) throw 'LIVE CALL: Add-AppxPackage' }`r`n" +
         "function Remove-AppxPackage { param([string]`$Package) throw 'LIVE CALL: Remove-AppxPackage' }`r`n" +
-        "function Stop-Process { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments=`$true)]`$Rest) throw 'LIVE CALL: Stop-Process' }`r`n"
+        "function Stop-Process { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments=`$true)]`$Rest) throw 'LIVE CALL: Stop-Process' }`r`n" +
+        "function New-Item { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments=`$true)]`$Rest) throw 'LIVE CALL: New-Item' }`r`n" +
+        "function New-ItemProperty { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments=`$true)]`$Rest) throw 'LIVE CALL: New-ItemProperty' }`r`n" +
+        "function Remove-Item { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments=`$true)]`$Rest) throw 'LIVE CALL: Remove-Item' }`r`n" +
+        "function Remove-ItemProperty { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments=`$true)]`$Rest) throw 'LIVE CALL: Remove-ItemProperty' }`r`n"
     $argTokens = @()
     foreach ($a in $Arguments) {
         if ($a -match '^-[A-Za-z][A-Za-z0-9]*$') {
@@ -78,7 +70,7 @@ function Invoke-ScriptWithShadows {
 
 try {
     $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('bic-install-menu-test-' + [guid]::NewGuid().ToString('N'))
-    [void](New-Item -ItemType Directory -Path $tempRoot -Force)
+    [void][System.IO.Directory]::CreateDirectory($tempRoot)
 
     $installScript = Join-Path $windowsDir 'install-menu.ps1'
     $uninstallScript = Join-Path $windowsDir 'uninstall-menu.ps1'
@@ -91,7 +83,7 @@ try {
 
     # Fake install dir with a bic-gui.exe and a fake package / expected signer.
     $fakeInstall = Join-Path $tempRoot 'install'
-    [void](New-Item -ItemType Directory -Path $fakeInstall -Force)
+    [void][System.IO.Directory]::CreateDirectory($fakeInstall)
     [System.IO.File]::WriteAllText((Join-Path $fakeInstall 'bic-gui.exe'), '', [System.Text.Encoding]::ASCII)
     $fakePackage = Join-Path $tempRoot 'BuiltInCompress.msix'
     [System.IO.File]::WriteAllBytes($fakePackage, [byte[]]@())
