@@ -57,8 +57,11 @@ try {
         'unregister-sparse.ps1',
         'new-release-cert.ps1',
         'trust-package-signer.ps1',
+        'install-menu.ps1',
+        'uninstall-menu.ps1',
         'tests\package.test.ps1',
-        'tests\trust-signer.test.ps1'
+        'tests\trust-signer.test.ps1',
+        'tests\install-menu.test.ps1'
     )) {
         $path = Join-Path $windowsDir $relative
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
@@ -238,21 +241,30 @@ try {
     # --- 4. setup.iss: M3a transition, rename staging, Assets casing ----------
     $iss = Read-Source 'installer\setup.iss'
     if ($null -ne $iss) {
+        Assert-Contains $iss '#include "version.iss"' 'installer version include'
         Assert-Contains $iss 'unregister.ps1' 'installer M3a unregister invocation'
         Assert-Contains $iss 'register-sparse.ps1' 'installer sparse registration'
         Assert-Contains $iss 'unregister-sparse.ps1' 'installer sparse removal'
+        Assert-Contains $iss 'install-menu.ps1' 'installer install-menu orchestration'
+        Assert-Contains $iss 'uninstall-menu.ps1' 'installer uninstall-menu orchestration'
+        Assert-Contains $iss 'trust-package-signer.ps1' 'installer signer trust script'
+        Assert-Contains $iss 'expected-signer.txt' 'installer expected signer file'
+        Assert-Contains $iss 'THIRD-PARTY-NOTICES.txt' 'installer third-party notices'
+        Assert-Contains $iss 'TrustConsent' 'installer trust consent gate'
+        Assert-Contains $iss 'bic.exe' 'installer bic.exe staged'
         Assert-Contains $iss 'PrivilegesRequired=admin' 'installer elevation'
         # Cargo emits underscores; the manifest pins hyphens. Installer renames.
         Assert-Contains $iss 'bic_win_shell.dll' 'installer cargo DLL name'
-        Assert-Contains $iss 'DestName: bic-win-shell.dll' 'installer version-free DLL DestName'
+        Assert-Contains $iss 'DestName: bic-win-shell.dll' 'installer version-free release DLL DestName'
+        Assert-Contains $iss 'DestName: bic-win-shell-dev.dll' 'installer version-free dev DLL DestName'
         Assert-Absent $iss 'bic-win-shell-0.1.0-dev1.dll' 'installer stale versioned DLL name'
-        Assert-Contains $iss 'bic-win-shell.dll' 'installer release DLL DestName'
         Assert-Contains $iss 'DestName:' 'installer staged copy-rename'
         Assert-Contains $iss 'AppxManifest.xml' 'installer staged manifest'
         Assert-Contains $iss '{#PackageDir}\BuiltInCompress.msix' 'installer signed package from sibling output'
         # Manifest references Assets\... with a backslash: preserve exact casing.
         Assert-Contains $iss 'Assets\' 'installer Assets directory casing'
         Assert-Absent $iss 'assets\' 'installer lowercase assets path'
+        Assert-Absent $iss 'trust-dev-cert' 'installer no trust-dev-cert'
 
         # No source-tree mutation or external copy commands: staged artifacts only.
         foreach ($forbidden in @('robocopy', 'xcopy', 'Copy-Item', 'Set-Content', 'Set-Item', 'Move-Item', 'Rename-Item', 'reg add')) {

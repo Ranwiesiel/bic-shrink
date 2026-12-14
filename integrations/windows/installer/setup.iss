@@ -30,28 +30,56 @@ UninstallDisplayName={#AppName} (sparse package)
 ; Cargo emits bic_win_shell.dll, but the stamped manifest pins hyphenated names.
 ; Stage the copy-rename via DestName; this never touches a source file.
 Source: {#Staging}\bic-gui.exe; DestDir: {app}; Flags: ignoreversion
+Source: {#Staging}\bic.exe; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\bic_win_shell.dll; DestDir: {app}; DestName: bic-win-shell.dll; Flags: ignoreversion
+Source: {#Staging}\bic_win_shell.dll; DestDir: {app}; DestName: bic-win-shell-dev.dll; Flags: ignoreversion
 Source: {#PackageDir}\BuiltInCompress.msix; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\AppxManifest.xml; DestDir: {app}; Flags: ignoreversion
 ; Preserve the manifest's Assets\ directory casing exactly (sparse package logo).
 Source: {#Staging}\Assets\storelogo.png; DestDir: {app}\Assets; Flags: ignoreversion
 Source: {#Staging}\Assets\Square150x150Logo.png; DestDir: {app}\Assets; Flags: ignoreversion
 Source: {#Staging}\Assets\Square44x44Logo.png; DestDir: {app}\Assets; Flags: ignoreversion
-; Staged copies of the registration scripts (M3a rollback path included).
+; Staged copies of the registration and installer scripts.
 Source: {#Staging}\register.ps1; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\unregister.ps1; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\register-sparse.ps1; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\unregister-sparse.ps1; DestDir: {app}; Flags: ignoreversion
-; Trust the dev signer before Add-AppxPackage runs on a fresh device.
-Source: {#Staging}\trust-dev-cert.ps1; DestDir: {app}; Flags: ignoreversion
+Source: {#Staging}\trust-package-signer.ps1; DestDir: {app}; Flags: ignoreversion
+Source: {#Staging}\install-menu.ps1; DestDir: {app}; Flags: ignoreversion
+Source: {#Staging}\uninstall-menu.ps1; DestDir: {app}; Flags: ignoreversion
+Source: {#Staging}\expected-signer.txt; DestDir: {app}; Flags: ignoreversion
+Source: {#Staging}\THIRD-PARTY-NOTICES.txt; DestDir: {app}; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Built-in Compress"; Filename: "{app}\bic-gui.exe"
 
 [Run]
-; R3: elevated install removes the legacy M3a verbs, then registers sparse.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\unregister.ps1"" -InstallDir ""{app}"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Removing legacy menu verbs"
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-dev-cert.ps1"" -Package ""{app}\BuiltInCompress.msix"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting dev signing certificate"
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\register-sparse.ps1"" -Manifest ""{app}\BuiltInCompress.msix"" -ExternalLocation ""{app}"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Registering sparse package"
+; Cleanup previous registration, then trust the signer and install the menu.
+; Trust and registration are gated by consent so the package is never registered untrusted.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1"" -InstallDir ""{app}"" -PackageName BuiltInCompress -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Removing previous Built-in Compress registration"; Check: TrustConsent
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-package-signer.ps1"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting package signing certificate"; Check: TrustConsent
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1"" -InstallDir ""{app}"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing Built-in Compress menu"; Check: TrustConsent
 
 [UninstallRun]
-; Uninstall reverses both registrations and leaves no package or legacy verb.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\unregister-sparse.ps1"" -PackageName BuiltInCompress"; WorkingDir: "{app}"; Flags: runhidden
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\unregister.ps1"" -InstallDir ""{app}"""; WorkingDir: "{app}"; Flags: runhidden
+; Uninstall reverses package registration, legacy keys, and pinned certificate trust.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1"" -InstallDir ""{app}"" -PackageName BuiltInCompress -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden
+
+[Code]
+var
+  TrustPage: TInputOptionWizardPage;
+
+procedure InitializeWizard;
+begin
+  TrustPage := CreateInputOptionPage(wpSelectDir,
+    'Publisher certificate',
+    'Self-signed publisher',
+    'This installer will trust a self-signed certificate for Built-in Compress on this PC. Thumbprint: 834A05506F3367EBA20B3096AD9DA5DB6374CA58.',
+    False, False);
+  TrustPage.Add('Trust the Built-in Compress signing certificate on this PC');
+  TrustPage.Values[0] := True;
+end;
+
+function TrustConsent: Boolean;
+begin
+  Result := TrustPage.Values[0];
+end;
