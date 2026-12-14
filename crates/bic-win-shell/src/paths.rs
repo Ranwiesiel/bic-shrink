@@ -203,11 +203,18 @@ mod tests {
     use windows::Win32::UI::Shell::SIGDN_FILESYSPATH;
 
     fn assert_contains_path(paths: &[PathBuf], expected: &Path) {
-        let wanted = expected.to_string_lossy().to_string();
+        // The shell returns the long form of every component, while
+        // `temp_dir()` can hand back an 8.3 short name (the CI runner's TEMP
+        // is `C:\Users\RUNNER~1\...`). Canonicalize both sides so the
+        // comparison is about the file, not about how the path was spelled.
+        let canonical =
+            |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let wanted = canonical(expected);
+        let wanted = wanted.to_string_lossy().to_string();
         assert!(
-            paths
-                .iter()
-                .any(|got| got.to_string_lossy().eq_ignore_ascii_case(&wanted)),
+            paths.iter().any(|got| canonical(got)
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&wanted)),
             "missing {wanted} in {paths:?}"
         );
     }
