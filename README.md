@@ -5,8 +5,8 @@
 **Built-in Compress** — offline PDF and image compression, right in your file manager.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
-[![Windows 11](https://img.shields.io/badge/Windows-11-0078D4?style=flat-square)](#requirements)
-[![Linux](https://img.shields.io/badge/Linux-DMS_2.1.2-FF9E1B?style=flat-square)](#requirements)
+[![Windows 11](https://img.shields.io/badge/Windows-11_x64-0078D4?style=flat-square)](#requirements)
+[![Linux](https://img.shields.io/badge/Linux-Arch-FF9E1B?style=flat-square)](#requirements)
 [![Offline](https://img.shields.io/badge/network-none-0b7f73?style=flat-square)](#highlights)
 
 <br>
@@ -52,33 +52,53 @@ round-trip is involved.
 
 | Platform | What you need |
 |---|---|
-| Windows 11 (x64) | `BuiltInCompress-setup.exe` |
-| Linux | Dux Modular Shell 2.1.2, Dolphin or Nautilus, `bic` on `PATH`, and `python3` |
+| Windows 11 (x64) | `BuiltInCompress-setup-<version>.exe` (administrator token for install) |
+| Arch Linux | `makepkg -si` from `packaging/arch/PKGBUILD`, or the packaged tarball; DMS 2.1.2 / Dolphin / Nautilus as desired |
 
 ## Install
 
 ### Windows
 
-Run `BuiltInCompress-setup.exe` as administrator to install the context menu.
+1. Download `BuiltInCompress-setup-1.0.0.exe` from the release assets and run it as administrator.
+2. Windows SmartScreen may warn because the installer is signed with a self-signed certificate. Choose **More info → Run anyway** only if you obtained the installer from this project's release.
+3. The installer shows a **Publisher certificate** consent page (unchecked by default). It names the publisher (`CN=Ronggo`) and the pinned SHA-1 thumbprint (`834A05506F3367EBA20B3096AD9DA5DB6374CA58`). If you leave it unchecked, the installer still installs the product but falls back to the legacy **Show more options** menu.
+4. If you consent, the installer imports that pinned certificate into `LocalMachine\TrustedPeople` (and nowhere else), registers the signed sparse package for the installing account, and restarts Explorer once so the top-level menu appears. Open File Explorer windows close during that restart.
+5. Uninstall from **Settings → Apps → Installed apps** (or Add/Remove Programs). Uninstall removes the package, the legacy registry keys, the pinned certificate from `LocalMachine\TrustedPeople` / `CurrentUser\TrustedPeople`, and the `HKLM\SOFTWARE\BuiltInCompress` record. It intentionally keeps `%APPDATA%\BuiltInCompress\config.toml` so your custom target survives a reinstall.
 
-### Linux
+### Arch Linux
 
 ```bash
+cd packaging/arch
+makepkg -si
+```
+
+This builds the split packages `built-in-compress` and `built-in-compress-nautilus` (`pkgver=1.0.0`). After installing, run `bic-shrink-setup` as your user to copy the DMS plugin payload into `$XDG_CONFIG_HOME/dms/plugins/bicShrink` and register the Open With / Dolphin / Nautilus entries:
+
+```bash
+bic-shrink-setup
+```
+
+Then, in DMS, open **Settings → Plugins → Scan for Plugins**, enable **Built-in Compress**,
+and reload with `dms ipc call plugins reload bicShrink`. The setup also registers a
+Dolphin/KIO service menu and (with `nautilus-python`) a Nautilus extension; restart
+Nautilus with `nautilus -q` to load the extension. Full details live in
+`integrations/dms/bic-shrink/README.md`.
+
+### From source
+
+```bash
+# Linux / from-source CLI + DMS integration
 cargo install --path crates/bic-cli          # installs `bic` on PATH
 bash integrations/dms/bic-shrink/install.sh
 ```
 
-In DMS, open **Settings → Plugins → Scan for Plugins**, enable **Built-in Compress**,
-and reload with `dms ipc call plugins reload bicShrink`. The installer also registers the
-Open With entries, a Dolphin/KIO service menu, and (with `nautilus-python`) a Nautilus
-extension; it prints the Nautilus restart hint. Full details live in
-`integrations/dms/bic-shrink/README.md`.
+For the Windows developer build/sign/install flow, see `integrations/windows/README.md`.
 
 ## Usage
 
 ### Context menu and gestures
 
-Right-click a supported file and choose **Compress with Built-in → To 500 KB / 1 MB /
+Right-click a supported file and choose **Built-in Compress → To 500 KB / 1 MB /
 2 MB / Custom…**. On Linux the same three presets appear in DMS's Open With, Dolphin's
 service menu and Nautilus's submenu. You can also drag files onto the DMS bar pill or
 click the pill to use the file picker.
@@ -143,6 +163,15 @@ Before compressing, the shell integrations run `bic probe --json -- <path>`:
 - **Signed** PDFs and **animated** WebP files need a confirmation click first.
 - A clean probe goes straight to compression.
 
+## Known limitations
+
+- **Self-signed publisher.** The Windows installer is signed with a self-signed certificate (`CN=Ronggo`, thumbprint `834A05506F3367EBA20B3096AD9DA5DB6374CA58`). SmartScreen may warn; the installer only trusts that pinned certificate in `LocalMachine\TrustedPeople` after explicit consent.
+- **Per-account menu.** The Windows sparse-package menu is registered for the installing user account only. Other accounts on the same machine can run the registration step for their own account; machine-wide provisioning (`Add-AppxProvisionedPackage`) is out of scope for 1.0.
+- **x64 only.** Windows and Arch packaging target x64. ARM64 is not shipped in 1.0.
+- **Ghostscript sandbox.** PDF tier 2 runs Ghostscript with `-dSAFER`, null stdio, private temp files, and a 120 s timeout, but there is no OS job-object sandbox. Treat untrusted PDFs accordingly.
+- **No video/audio.** Video and audio compression are out of scope for 1.0.
+- **Config kept on uninstall.** `%APPDATA%\BuiltInCompress\config.toml` is intentionally left behind so a reinstall keeps your custom target.
+
 ## Architecture
 
 ```mermaid
@@ -186,22 +215,25 @@ call the engine in-process and the Linux plugin can call the same engine through
 ```bash
 cargo test --workspace
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo check -p bic-core --target wasm32-unknown-unknown
 python integrations/dms/bic-shrink/tests/check_manifest.py
 python -m unittest discover -s integrations/dms/bic-shrink/tests -p 'test_*.py'
+python packaging/arch/tests/test_pkgbuild.py
 ```
 
-The suite covers the engine, CLI, request/report contract, shell payloads and the Linux
-integration.
+The suite covers the engine, CLI, request/report contract, shell payloads, the Linux
+integration, and the Arch packaging layout.
 
 ## Status
 
 | Area | Status |
 |---|---|
-| Engine, CLI and GUI | Complete |
-| Windows context menus | Complete |
-| Linux (DMS, Dolphin, Nautilus) | Complete |
-| Video and audio | Not started |
+| Engine, CLI and GUI | 1.0.0 |
+| Windows context menus (sparse package + legacy fallback) | 1.0.0 (x64) |
+| Linux (DMS, Dolphin, Nautilus, Arch packaging) | 1.0.0 (x64) |
+| Video and audio | Out of scope |
+| ARM64 | Out of scope |
 
 ## Design documents
 
@@ -212,6 +244,7 @@ integration.
 - DMS launcher: `docs/superpowers/specs/2026-11-25-dms-launcher-plugin-design.md`
 - DMS zero-typing: `docs/superpowers/specs/2026-11-25-dms-zero-typing-design.md`
 - Context menus: `docs/superpowers/specs/2026-11-25-dolphin-context-menu-design.md`
+- v1.0 release: `docs/superpowers/specs/2026-12-14-v1.0-release-design.md`
 
 ## Licence
 

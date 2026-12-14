@@ -1,241 +1,240 @@
-# Windows legacy context menu — install usage (M3a)
+# Windows integration (v1.0)
 
-This directory contains the machine-scope registry registration for the
-**Built-in Compress** context menu that launches the existing `bic-gui.exe`
-through the frozen M1 argv contract. It is a static shell verb: no COM DLL, no
-package identity, no code that links `bic-core`, and no copying or modifying of
-the binary. Registration writes registry entries only.
+This directory contains the Windows shell integration, signing, packaging, and
+installer scripts for Built-in Compress. The shipped menu is a signed sparse
+MSIX (top-level Windows 11 context menu) with a legacy registry-menu fallback
+for machines where sparse-package registration fails.
 
-Files:
+All scripts target **Windows PowerShell 5.1** (`powershell.exe`). They do not
+require PowerShell modules.
 
-| File | Purpose |
-| --- | --- |
-| `assets/bic.ico` | source icon, 16×16 and 32×32 frames |
-| `shell.rc` | `101 ICON "assets/bic.ico"` (resource ID 101) |
-| `register.ps1` | writes the parent verb and four CommandStore children |
-| `unregister.ps1` | removes exactly those five keys, nothing else |
-| `tests/registration.test.ps1` | offline structural assertions (`-RegFile` only) |
-| `tests/icon.test.ps1` | verifies resource 101 resolves from the built exe |
+## Supported toolchain
 
-The committed `assets/bic.ico` must keep the 32×32 image as directory entry 0:
-`[System.Drawing.Icon]::new()` selects the first entry and `icon.test.ps1`
-asserts width 32, so any regeneration must preserve that order.
+The supported build toolchain for 1.0 is the pinned GNU toolchain:
 
-Both scripts target **Windows PowerShell 5.1** (`powershell.exe`). They use no
-modules and no external dependencies.
+- Rust toolchain: `stable-x86_64-pc-windows-gnu` (see `rust-toolchain.toml`)
+- MinGW `windres.exe` (or set `BIC_WINDRES` / `WINDRES`)
+- NASM and CMake (for dependency builds)
+- Inno Setup 6 (`iscc.exe`) for the installer
+- Windows SDK (`MakeAppx.exe`, `SignTool.exe`) for packing/signing
 
-## Build the binary first
-
-The icon is compiled into `bic-gui.exe` at build time by `crates/bic-gui/build.rs`,
-which needs `windres.exe` on Windows. It looks in this order: `BIC_WINDRES`,
-`WINDRES`, `windres` on `PATH`, then common MinGW / Git-for-Windows locations.
-If none is found, override it explicitly (every cargo command carries the
-pinned toolchain prefix):
+Every `cargo` command in this README assumes:
 
 ```powershell
-$env:BIC_WINDRES = 'C:\Strawberry\c\bin\windres.exe'
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'; cargo build --release -p bic-gui
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 ```
 
-The release exe must be at `<InstallDir>\bic-gui.exe` before registration:
-`register.ps1` validates that path even in offline `-RegFile` mode.
+**MSVC is unsupported in 1.0.** `crates/bic-gui/build.rs` emits PE resources for
+the GNU toolchain; MSVC/`rc.exe` support is a follow-up item.
 
-## Register (requires an administrator token)
-
-The scripts write machine-scope keys under `HKLM` (surfaced through `HKCR`), so
-**run the live registration from an elevated PowerShell 5.1 prompt** (Run as
-administrator). Without an administrator token the writes fail; the scripts do
-not elevate themselves.
-
-From the repository root:
+## Build
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\register.ps1 -InstallDir 'C:\Program Files\Built-in Compress'
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
+cargo build --release -p bic-gui -p bic-cli -p bic-win-shell
 ```
 
-`-InstallDir` is mandatory and must contain `bic-gui.exe`. No other argument is
-needed. The command exits 0 on success.
-
-After registration (and after unregistration), **restart Explorer** so it
-re-reads the shell verb registry entries:
+The icon is compiled into `bic-gui.exe` by `crates/bic-gui/build.rs`. The build
+looks for `windres.exe` via `BIC_WINDRES`, `WINDRES`, `PATH`, then common
+MinGW/Git-for-Windows locations. Override it explicitly when needed:
 
 ```powershell
-Stop-Process -Name explorer -Force
+$env:BIC_WINDRES = 'C:\msys64\mingw64\bin\windres.exe'
 ```
 
-Explorer restarts automatically. Alternatively `taskkill /f /im explorer.exe`
-followed by `start explorer.exe`. Restarting is not performed by the scripts.
+Cargo emits `bic_win_shell.dll` (underscores). The installer stages copy-renames
+for the packaged names (`bic-win-shell.dll` and the dev-named copy) via
+`DestName:` and never modifies a source file.
 
-## Unregister (requires an administrator token)
+## Release certificate (one-time operator step)
 
-`unregister.ps1` removes only the five keys created by `register.ps1` — the
-parent `HKLM\SOFTWARE\Classes\*\shell\BuiltInCompress` and the four children
-under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell`.
-It does not require `bic-gui.exe` to still exist, so cleanup works after an
-uninstall. Restart Explorer afterwards as above.
+Generate the release certificate **once**, outside the repository:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\unregister.ps1 -InstallDir 'C:\Program Files\Built-in Compress'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\new-release-cert.ps1
 ```
 
-## Offline mode (`-RegFile`): no registry writes
+The script creates an RSA-3072, SHA-256, 10-year, code-signing-only
+self-signed certificate for `CN=Ronggo` (`BasicConstraints CA:false`). It
+exports a password-protected PFX to a path **outside the repository**, prints
+the subject and SHA-1 thumbprint, and writes `integrations/windows/expected-signer.txt`:
 
-Adding `-RegFile` makes either script emit a Windows Registry Editor 5.00 file
-in UTF-16LE and **touch no registry at all**. Use this to inspect or review the
-exact payload on a non-elevated host:
+```text
+subject=CN=Ronggo
+sha1=<40 hex characters>
+```
+
+Commit `expected-signer.txt`. Keep the PFX and its password outside the repo
+(GitHub Actions secrets `BIC_PFX_BASE64` / `BIC_PFX_PASSWORD` and an offline
+backup). See `SECURITY.md` for custody and compromise guidance.
+
+## Stamp manifests and identity
+
+Stamp the Appx manifest (package identity) and the GUI Win32 side-by-side
+identity resource from the same publisher value:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\register.ps1 -InstallDir 'C:\Program Files\Built-in Compress' -RegFile .\built-in-compress.reg
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\unregister.ps1 -InstallDir 'C:\Program Files\Built-in Compress' -RegFile .\built-in-compress-remove.reg
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
+cargo xtask stamp-manifest --mode release --out .\integrations\windows\staging\AppxManifest.xml
+cargo xtask stamp-msix-identity --publisher "CN=Ronggo" --out .\integrations\windows\identity\app.manifest
 ```
 
-`register.ps1` writes `[HKEY_...]` additions; `unregister.ps1` writes
-`[-HKEY_...]` deletion stubs only. Importing the generated file is a separate,
-administrator-gated operator action (`regedit /s <file>` or double-click) and
-is not done by these scripts. `register.ps1` still requires
-`<InstallDir>\bic-gui.exe` to exist in offline mode; `unregister.ps1` does not.
+These are **different manifests** and must not be confused:
 
-The offline verification tests use this seam exclusively and never write to
-live HKCR/HKLM:
+- `stamp-manifest` emits the `<Package>` Appx identity used by `MakeAppx`. It is
+  **not** a valid GUI identity resource.
+- `stamp-msix-identity` emits the `<assembly><msix>` Win32 side-by-side resource
+  consumed by `crates/bic-gui/build.rs` via `BIC_APP_MANIFEST`.
+
+Keep the GUI identity resource outside `staging\` so MakeAppx does not pack it.
+The `msix` attributes must match `Identity/@Publisher`, `Identity/@Name`, and
+`Application/@Id`; a mismatch produces registration error `0x80073D54`.
+
+## Stage, pack, and sign
+
+Prepare a staging directory containing the built binaries, the stamped
+`AppxManifest.xml`, `Assets\` (exact casing), the registration/install scripts,
+`expected-signer.txt`, and `THIRD-PARTY-NOTICES.txt`. Do not place the signed
+`.msix` inside the staging directory (MakeAppx packs every file under staging).
+
+Sign the binaries and package with the release certificate:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\registration.test.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\icon.test.ps1 -Binary .\target\release\bic-gui.exe
+$env:BIC_APP_MANIFEST = '.\integrations\windows\identity\app.manifest'
+$env:BIC_PFX_PASSWORD = '<secret supplied by the operator, never printed>'
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\sign.ps1 `
+  -Mode release `
+  -PfxPath '<release pfx outside the repo>' `
+  -Manifest .\integrations\windows\staging\AppxManifest.xml `
+  -SourceDir .\integrations\windows\staging `
+  -Output .\integrations\windows\output\BuiltInCompress.msix `
+  -MakeAppxPath 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\MakeAppx.exe' `
+  -SignToolPath 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\SignTool.exe'
 ```
 
-## What M3a deliberately does not do
+`sign.ps1` verifies the certificate subject matches the stamped
+`Identity/@Publisher` and refuses to sign otherwise. It rejects an output path
+inside `-SourceDir`. Use `-Preview` to print the resolved commands without
+invoking SDK tools.
 
-- **No COM** — no `IExplorerCommand`, `CLSID`, `DllGetClassObject`, or shell
-  extension DLL; just static registry verbs using `%1` (never `%*`).
-- **No package** — no sparse package, `AppxManifest.xml`, `Add-AppxPackage`, or
-  GUID stamping.
-- **No signing** — no code-signing certificate, catalog, or SmartScreen /
-  Defender handling.
-- No binary copy, no new crate, and no changes to the frozen `bic-core`,
-  `bic-ipc`, `bic-cli`, schemas, exit codes, output naming or `bic-gui` argv
-  forms.
-- No live registry writes or elevated registration on the development host.
+The release flow signs `bic-gui.exe`, `bic.exe`, `bic-win-shell.dll`, the
+`.msix`, and the installer with the same identity.
 
-The runtime acceptance steps that can only be executed on a clean Win11 VM are
-listed in `docs/superpowers/2026-11-26-m3a-vm-checklist.md`.
-
----
-
-## M3b — signed sparse package and Inno Setup installer
-
-M3a above stays unchanged as the rollback path. M3b adds a signed sparse
-package, a thin COM surrogate DLL, and an Inno Setup installer (R1). All scripts
-are **Windows PowerShell 5.1 only** (`powershell.exe`, never `pwsh`).
-
-### Prerequisites (R13)
-
-`MakeAppx.exe` and `SignTool.exe` come from the Windows SDK; `iscc.exe` is the
-Inno Setup 6 compiler. **None of these are on this development host**, so
-packing, signing and installer compilation are build-host/VM gates, not steps
-that can be completed here. The GUI build still needs `windres.exe` (see
-above). Offline substitutes are `tests/manifest.test.ps1`,
-`tests/exports.test.ps1`, `tests/registration.test.ps1` and
-`tests/package.test.ps1`; they never register a package or write HKCR/HKLM.
-
-### Dev loop
-
-Every cargo command carries the pinned prefix:
-
-```powershell
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'; cargo build --release -p bic-win-shell
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'; cargo xtask stamp-manifest --mode dev --out .\staging\AppxManifest.xml
-```
-
-Cargo emits `bic_win_shell.dll` (underscores); the manifest pins
-`bic-win-shell-0.1.0-dev1.dll` (or `bic-win-shell.dll` for release). The
-installer stages that copy-rename with `DestName:` and keeps the manifest's
-`Assets\` directory casing verbatim. Stage the stamped manifest, the three
-PNGs under `Assets\`, the binaries and the four registration scripts into
-`integrations\windows\staging\` before running `iscc.exe`; `setup.iss` reads the
-signed `.msix` from the sibling `integrations\windows\output\` directory. The
-installer never copies from or modifies a source file.
-
-`sign.ps1 -Mode dev` generates a self-signed certificate with Subject exactly
-`CN=Ronggo` when absent, packs with `MakeAppx pack /o /nv`, signs with
-`SignTool sign /fd SHA256 /a`, and imports the public `.cer` into
-`Cert:\CurrentUser\TrustedPeople`. The dev signing secret is generated in the
-process and is never printed. Only per-user trust is touched here; per-machine
-provisioning is a release follow-up.
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\sign.ps1 -Mode dev -Manifest .\integrations\windows\staging\AppxManifest.xml -SourceDir .\integrations\windows\staging -Output .\integrations\windows\output\BuiltInCompress.msix -MakeAppxPath 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\MakeAppx.exe' -SignToolPath 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\SignTool.exe'
-```
-
-`-MakeAppxPath` and `-SignToolPath` override PATH discovery for the two SDK
-tools; omit them to let `sign.ps1` resolve `MakeAppx.exe`/`SignTool.exe` from
-`PATH` (it fails with a clear error when absent). `-Output` defaults to the
-sibling `.\integrations\windows\output\BuiltInCompress.msix` and is created if
-missing. `sign.ps1` **rejects an output path inside `-SourceDir`**: MakeAppx
-packs every file under the staged directory, so writing the package there would
-fold the previous run's signed `.msix` into the next one (`/nv` disables
-validation). `-Preview` resolves the defaults and prints the exact tool commands
-without creating a certificate, importing trust, or invoking an SDK tool.
-
-Registration is per-user and can be inspected offline with `-Preview`, which
-prints the exact cmdlet command and makes **no** live call:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\register-sparse.ps1 -Manifest .\integrations\windows\output\BuiltInCompress.msix -ExternalLocation .\integrations\windows\staging -Preview
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\unregister-sparse.ps1 -Preview
-```
-
-`unregister-sparse.ps1` accepts only `BuiltInCompress` (`-PackageName` defaults
-to it and is constrained by `ValidateSet` plus a hard guard), so a typo cannot
-remove an unrelated user package.
-
-After changing the manifest or CLSID, re-register the sparse package and
-restart Explorer so the shell re-reads the extension:
-
-```powershell
-Stop-Process -Name explorer -Force
-```
-
-Explorer restarts automatically. If `dllhost.exe` holds a lock on a surrogate
-DLL during a rebuild, release it with `taskkill /f /im dllhost.exe` and restart
-Explorer again. Both steps are operator actions, not script side effects.
-
-Installer build and the ruled M3a transition (run elevated on the VM only):
+## Build the installer
 
 ```powershell
 iscc.exe .\integrations\windows\installer\setup.iss
 ```
 
-Install runs M3a `unregister.ps1` and then sparse registration; uninstall runs
-`unregister-sparse.ps1` and then M3a `unregister.ps1`, in that order.
+The script reads `integrations/windows/installer/version.iss` (generated from
+`Cargo.toml` by `cargo xtask release-version`; do not hand-edit it). It consumes
+the prebuilt `staging\` and the signed `.msix` from `output\`. The installer
+never copies from or modifies a source file.
 
-### Release gate (R2)
+## Installer / uninstall flow (what ships)
 
-The release certificate is **deferred**: do not invent one here. When the real
-certificate arrives, pass its exact Subject through stamping and make the GUI
-identity resource match it:
+`BuiltInCompress-setup-<version>.exe` (`PrivilegesRequired=admin`, installs to
+`{autopf}\Built-in Compress`) does:
+
+1. Stops `bic-gui.exe` if running.
+2. Shows a **Publisher certificate** consent page (unchecked by default) naming
+   the subject and pinned thumbprint.
+3. Runs `trust-package-signer.ps1 -Package ... -ExpectedSignerFile ...` only when
+   the user consented. The script validates the signer subject/thumbprint, self-
+   signed chain, code-signing-only EKU, and `CA:false`, then adds the cert to
+   `LocalMachine\TrustedPeople` only. It never touches `Root`, `AuthRoot`, or
+   `CA`.
+4. Runs `uninstall-menu.ps1` to clean previous registration, then
+   `install-menu.ps1 -InstallDir ... -Package ... -ExpectedSignerFile ...`.
+5. `install-menu.ps1` registers the sparse package for the installing account.
+   On upgrade it registers in place; on downgrade it deregisters then registers.
+   If registration fails (or is simulated), it falls back to the legacy
+   `register.ps1` menu, writes `MenuMode=legacy`, and keeps the product usable.
+6. Restarts Explorer once so the menu is visible (open Explorer windows close).
+
+Uninstall runs `uninstall-menu.ps1`, which:
+
+- removes the sparse package if present;
+- removes the five legacy registry keys if present;
+- removes the pinned certificate thumbprint from `LocalMachine\TrustedPeople`
+  and `CurrentUser\TrustedPeople`;
+- deletes `HKLM\SOFTWARE\BuiltInCompress`;
+- leaves `%APPDATA%\BuiltInCompress\config.toml` in place.
+
+## Manual install / uninstall (support / development)
+
+Register or remove the menu without running the installer (elevated
+PowerShell 5.1). `-Preview` prints the exact plan without making live changes:
 
 ```powershell
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'; cargo xtask stamp-manifest --mode release --out .\integrations\windows\staging\AppxManifest.xml --publisher '<release certificate Subject>'
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"; $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'; cargo xtask stamp-msix-identity --publisher '<release certificate Subject>' --out .\integrations\windows\identity\app.manifest
-$env:BIC_APP_MANIFEST = '.\integrations\windows\identity\app.manifest'
-$env:BIC_PFX_PASSWORD = '<secret supplied by the operator, never printed>'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\sign.ps1 -Mode release -PfxPath '<release pfx>' -Manifest .\integrations\windows\staging\AppxManifest.xml -SourceDir .\integrations\windows\staging -Output .\integrations\windows\output\BuiltInCompress.msix
+# Install / upgrade (sparse package first, legacy fallback on failure)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\install-menu.ps1 `
+  -InstallDir 'C:\Program Files\Built-in Compress' `
+  -Package 'C:\Program Files\Built-in Compress\BuiltInCompress.msix' `
+  -ExpectedSignerFile 'C:\Program Files\Built-in Compress\expected-signer.txt'
+
+# Uninstall
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\uninstall-menu.ps1 `
+  -InstallDir 'C:\Program Files\Built-in Compress' `
+  -PackageName BuiltInCompress `
+  -ExpectedSignerFile 'C:\Program Files\Built-in Compress\expected-signer.txt'
 ```
 
-These are **two different manifests** and must not be confused:
-`stamp-manifest` emits the `<Package>` Appx identity used by `MakeAppx`; it is
-*not* a valid GUI identity resource. `stamp-msix-identity` emits the
-`<assembly><msix>` Win32 side-by-side resource that `BIC_APP_MANIFEST` feeds to
-`crates/bic-gui/build.rs`, with `publisher`/`packageName`/`applicationId` taken
-from the same release values. Keep that file **outside** `staging\` so MakeAppx
-does not pack it. `build.rs` rejects a `<Package>` override outright. The `msix`
-attributes must match `Identity/@Publisher`, `Identity/@Name` and
-`Application/@Id`; `tests/manifest.test.ps1` asserts this for both the committed
-dev `app.manifest` and a release stamp. A mismatch produces registration error
-0x80073D54. `sign.ps1` asserts the certificate Subject equals the stamped
-`Identity/@Publisher` and refuses to sign otherwise. SmartScreen reputation
-requires a public CA/EV certificate from the release process; it is a
-documented limitation and is **never bypassed** on this host or the VM.
+After registration or unregistration, restart Explorer to reload shell state:
 
-Clean-VM runtime checks are listed in
-`docs/superpowers/2026-11-26-m3b-vm-checklist.md` and remain unexecuted here.
+```powershell
+Stop-Process -Name explorer -Force
+```
+
+Legacy registry scripts remain available as the fallback/debug path:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\register.ps1 -InstallDir 'C:\Program Files\Built-in Compress'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\unregister.ps1 -InstallDir 'C:\Program Files\Built-in Compress'
+```
+
+`register.ps1` / `unregister.ps1` support `-RegFile <path>` to emit a `.reg`
+payload without writing HKLM/HKCR.
+
+## Dev mode
+
+For local development, build and stamp with dev mode and use a dev-signed
+package/certificate as appropriate for your machine. Do not use the release PFX.
+`sign.ps1 -Mode dev` is the dev signing path; release signing uses
+`-Mode release` with the operator-supplied PFX.
+
+`register-sparse.ps1` / `unregister-sparse.ps1` are lower-level package
+registration helpers (also support `-Preview`). `unregister-sparse.ps1` accepts
+only `BuiltInCompress` as the package name.
+
+## Certificate removal
+
+The uninstaller removes the pinned thumbprint from `LocalMachine\TrustedPeople`
+and `CurrentUser\TrustedPeople`. Manual removal (PowerShell, elevated):
+
+```powershell
+$thumb = '834A05506F3367EBA20B3096AD9DA5DB6374CA58'
+foreach ($scope in 'LocalMachine','CurrentUser') {
+  $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('TrustedPeople', $scope)
+  $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+  try {
+    @($store.Certificates | Where-Object { $_.Thumbprint -eq $thumb }) | ForEach-Object { $store.Remove($_) }
+  } finally { $store.Close() }
+}
+```
+
+## Offline tests
+
+These tests do not register packages or write HKCR/HKLM:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\registration.test.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\icon.test.ps1 -Binary .\target\release\bic-gui.exe
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\manifest.test.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\package.test.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\exports.test.ps1
+```
