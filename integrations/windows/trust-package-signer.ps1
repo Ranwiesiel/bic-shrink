@@ -3,7 +3,7 @@
 #
 # Preview: prints subject, thumbprint and trusted=yes|no and exits by verdict.
 # Live: opens ONLY LocalMachine\TrustedPeople (read-write) and adds the pinned
-# certificate only when the thumbprint is absent. Never opens Root, AuthRoot or CA.
+# certificate only when the thumbprint is absent. Never opens any other machine certificate store.
 param(
     [string]$Package,
     [string]$CertificatePath,

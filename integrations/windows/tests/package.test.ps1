@@ -51,7 +51,15 @@ function Read-Source {
 
 try {
     # --- 1. Every new PowerShell file parses cleanly under PS 5.1 -------------
-    foreach ($relative in @('sign.ps1', 'register-sparse.ps1', 'unregister-sparse.ps1', 'tests\package.test.ps1')) {
+    foreach ($relative in @(
+        'sign.ps1',
+        'register-sparse.ps1',
+        'unregister-sparse.ps1',
+        'new-release-cert.ps1',
+        'trust-package-signer.ps1',
+        'tests\package.test.ps1',
+        'tests\trust-signer.test.ps1'
+    )) {
         $path = Join-Path $windowsDir $relative
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             Add-Failure "FAIL [parse]: $relative does not exist"
@@ -134,6 +142,29 @@ try {
     }
     if (-not $guardThrew) {
         Add-Failure 'FAIL [sign output guard]: -Output inside -SourceDir was accepted'
+    }
+
+    # --- 2c. Release signer trust: pinning script and expected identity -------
+    $trustSigner = Read-Source 'trust-package-signer.ps1'
+    if ($null -ne $trustSigner) {
+        Assert-Contains $trustSigner 'LocalMachine\TrustedPeople' 'trust signer TrustedPeople store'
+        Assert-Contains $trustSigner 'Thumbprint' 'trust signer thumbprint pin'
+        Assert-Absent $trustSigner 'AuthRoot' 'trust signer must not touch AuthRoot'
+        Assert-Absent $trustSigner 'Cert:\Root' 'trust signer must not touch Root store'
+    }
+    $expectedSignerPath = Join-Path $windowsDir 'expected-signer.txt'
+    if (-not (Test-Path -LiteralPath $expectedSignerPath -PathType Leaf)) {
+        Add-Failure 'FAIL [expected-signer]: integrations/windows/expected-signer.txt does not exist'
+    } else {
+        $expectedSignerLines = @([System.IO.File]::ReadAllLines($expectedSignerPath))
+        $line1 = if ($expectedSignerLines.Count -gt 0) { $expectedSignerLines[0].TrimEnd("`r", "`n") } else { '' }
+        $line2 = if ($expectedSignerLines.Count -gt 1) { $expectedSignerLines[1].TrimEnd("`r", "`n") } else { '' }
+        if ($line1 -notmatch '^subject=CN=Ronggo$') {
+            Add-Failure "FAIL [expected-signer subject]: line 1 <$line1> does not match ^subject=CN=Ronggo$"
+        }
+        if ($line2 -notmatch '^sha1=[0-9A-Fa-f]{40}$') {
+            Add-Failure "FAIL [expected-signer thumbprint]: line 2 <$line2> does not match ^sha1=[0-9A-Fa-f]{40}$"
+        }
     }
 
     # --- 3. Sparse registration scripts: preview is exact and inert ----------
