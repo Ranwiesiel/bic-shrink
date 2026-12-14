@@ -306,7 +306,7 @@ jobs:
           mkdir -p release-artifacts
           cp dist/built-in-compress-${VER}-x86_64.tar.gz release-artifacts/
           cp packaging/arch/PKGBUILD release-artifacts/
-          cp packaging/arch/.SRCINFO release-artifacts/
+          cp packaging/arch/.SRCINFO release-artifacts/SRCINFO
 
       - name: Upload Arch artifacts
         uses: actions/upload-artifact@v4
@@ -367,7 +367,7 @@ jobs:
             release-artifacts/built-in-compress-*-windows-x64.zip
             release-artifacts/built-in-compress-*-x86_64.tar.gz
             release-artifacts/PKGBUILD
-            release-artifacts/.SRCINFO
+            release-artifacts/SRCINFO
             release-artifacts/THIRD-PARTY-NOTICES.txt
             release-artifacts/SHA256SUMS
           fail_on_unmatched_files: true
