@@ -8,6 +8,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def _bash_runs() -> bool:
+    """install.sh is a POSIX shell script.
+
+    On Windows `bash` may be the WSL stub with no distribution installed,
+    which exits non-zero and cannot run the installer. Skip there instead of
+    reporting a false failure; the Linux CI job runs these tests for real.
+    """
+    try:
+        return (
+            subprocess.run(
+                ["bash", "-c", ":"], capture_output=True, timeout=60
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+@unittest.skipUnless(_bash_runs(), "a working bash is required to run install.sh")
 class TestInstaller(unittest.TestCase):
     def test_dolphin_service_menu_is_registered_with_absolute_wrapper(self):
         with tempfile.TemporaryDirectory() as tmp:
