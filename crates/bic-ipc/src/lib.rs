@@ -7,6 +7,8 @@ pub use bic_core::report::{FileReport, JobReport, Params, PolicyChoice, Status, 
 
 pub use bic_core::Class;
 
+pub mod instance;
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Request {
     pub schema: u32,

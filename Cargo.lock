@@ -566,6 +566,7 @@ dependencies = [
  "bic-core",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
