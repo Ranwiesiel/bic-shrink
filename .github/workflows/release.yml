@@ -1,0 +1,316 @@
+﻿name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Windows build tools
+        run: |
+          choco install mingw nasm cmake innosetup -y
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
+          rustup target add wasm32-unknown-unknown --toolchain stable-x86_64-pc-windows-gnu
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - name: Configure toolchain env
+        run: |
+          $mingwBin = "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin"
+          if (-not (Test-Path (Join-Path $mingwBin "windres.exe"))) {
+            $windresCmd = Get-Command windres.exe -ErrorAction SilentlyContinue
+            if ($windresCmd) { $mingwBin = Split-Path $windresCmd.Source }
+          }
+          $windres = Join-Path $mingwBin "windres.exe"
+          if (-not (Test-Path $windres)) {
+            $windres = (& where.exe windres | Select-Object -First 1)
+          }
+          if (-not $windres -or -not (Test-Path $windres)) { throw "windres.exe not found" }
+          "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BIC_WINDRES=$windres" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $mingwBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Version guard
+        run: cargo xtask release-check --tag $env:GITHUB_REF_NAME
+
+      - name: Stamp MSIX identity
+        run: |
+          $identity = Join-Path $env:RUNNER_TEMP "identity.manifest"
+          cargo xtask stamp-msix-identity --publisher "CN=Ronggo" --out $identity
+          "BIC_APP_MANIFEST=$identity" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build release binaries
+        run: cargo build --release --locked
+
+      - name: Stage Windows package
+        run: |
+          $staging = Join-Path $PWD "integrations/windows/staging"
+          $output = Join-Path $PWD "integrations/windows/output"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          New-Item -ItemType Directory -Force -Path $output | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $staging "Assets") | Out-Null
+
+          Copy-Item "target/release/bic-gui.exe" -Destination $staging -Force
+          Copy-Item "target/release/bic.exe" -Destination $staging -Force
+          Copy-Item "target/release/bic_win_shell.dll" -Destination (Join-Path $staging "bic_win_shell.dll") -Force
+          Copy-Item "target/release/bic_win_shell.dll" -Destination (Join-Path $staging "bic-win-shell.dll") -Force
+
+          Copy-Item "integrations/windows/assets/storelogo.png" -Destination (Join-Path $staging "Assets/storelogo.png") -Force
+          Copy-Item "integrations/windows/assets/Square150x150Logo.png" -Destination (Join-Path $staging "Assets/Square150x150Logo.png") -Force
+          Copy-Item "integrations/windows/assets/Square44x44Logo.png" -Destination (Join-Path $staging "Assets/Square44x44Logo.png") -Force
+
+          foreach ($name in @(
+            "register.ps1","unregister.ps1","register-sparse.ps1","unregister-sparse.ps1",
+            "trust-package-signer.ps1","install-menu.ps1","uninstall-menu.ps1","expected-signer.txt"
+          )) {
+            Copy-Item (Join-Path "integrations/windows" $name) -Destination (Join-Path $staging $name) -Force
+          }
+          Copy-Item "THIRD-PARTY-NOTICES.txt" -Destination (Join-Path $staging "THIRD-PARTY-NOTICES.txt") -Force
+
+          cargo xtask stamp-manifest --mode release --publisher "CN=Ronggo" --out (Join-Path $staging "AppxManifest.xml")
+
+      - name: Decode signing certificate
+        env:
+          BIC_PFX_BASE64: ${{ secrets.BIC_PFX_BASE64 }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "bic-release.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:BIC_PFX_BASE64))
+          "BIC_PFX_PATH=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Locate SignTool
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $signtool = $cmd.Source }
+          }
+          if (-not $signtool) { throw "signtool.exe not found" }
+          "BIC_SIGNTOOL=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Sign executable binaries
+        env:
+          BIC_PFX_PASSWORD: ${{ secrets.BIC_PFX_PASSWORD }}
+        run: |
+          $staging = Join-Path $PWD "integrations/windows/staging"
+          foreach ($name in @("bic-gui.exe","bic.exe","bic_win_shell.dll","bic-win-shell.dll")) {
+            $path = Join-Path $staging $name
+            & $env:BIC_SIGNTOOL sign /fd SHA256 /a /f $env:BIC_PFX_PATH /p $env:BIC_PFX_PASSWORD $path
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $name" }
+          }
+
+      - name: Build and sign MSIX package
+        env:
+          BIC_PFX_PASSWORD: ${{ secrets.BIC_PFX_PASSWORD }}
+        run: |
+          $staging = Join-Path $PWD "integrations/windows/staging"
+          $output = Join-Path $PWD "integrations/windows/output/BuiltInCompress.msix"
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "integrations/windows/sign.ps1" `
+            -Mode release `
+            -PfxPath $env:BIC_PFX_PATH `
+            -PasswordEnvVar BIC_PFX_PASSWORD `
+            -SourceDir $staging `
+            -Output $output
+          if ($LASTEXITCODE -ne 0) { throw "sign.ps1 failed" }
+
+      - name: Build installer
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          & $iscc "integrations/windows/installer/setup.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Sign installer
+        env:
+          BIC_PFX_PASSWORD: ${{ secrets.BIC_PFX_PASSWORD }}
+        run: |
+          $installer = Join-Path $PWD "integrations/windows/output/BuiltInCompress-setup.exe"
+          & $env:BIC_SIGNTOOL sign /fd SHA256 /a /f $env:BIC_PFX_PATH /p $env:BIC_PFX_PASSWORD $installer
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for installer" }
+
+      - name: Verify staged release artifacts
+        run: |
+          cargo xtask release-check --tag $env:GITHUB_REF_NAME --staged (Join-Path $PWD "integrations/windows/staging")
+
+      - name: Build portable ZIP
+        run: |
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          $dist = Join-Path $env:RUNNER_TEMP "portable"
+          $root = Join-Path $dist "built-in-compress-$ver-windows-x64"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          Copy-Item "target/release/bic.exe" -Destination $root -Force
+          Copy-Item "target/release/bic-gui.exe" -Destination $root -Force
+          Copy-Item "LICENSE" -Destination $root -Force
+          Copy-Item "THIRD-PARTY-NOTICES.txt" -Destination $root -Force
+          Copy-Item "README.md" -Destination $root -Force
+          $zip = Join-Path $PWD "integrations/windows/output/built-in-compress-$ver-windows-x64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path $root -DestinationPath $zip
+
+      - name: Collect release artifacts
+        run: |
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          $out = Join-Path $PWD "release-artifacts"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item "integrations/windows/output/BuiltInCompress-setup.exe" -Destination (Join-Path $out "BuiltInCompress-setup-$ver.exe") -Force
+          Copy-Item "integrations/windows/output/BuiltInCompress.msix" -Destination (Join-Path $out "BuiltInCompress-$ver-x64.msix") -Force
+          Copy-Item "integrations/windows/output/built-in-compress-$ver-windows-x64.zip" -Destination $out -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: release-artifacts/*
+
+      - name: Cleanup signing certificate
+        if: always()
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "bic-release.pfx"
+          if (Test-Path $pfx) { Remove-Item -Force $pfx }
+          $pfx2 = $env:BIC_PFX_PATH
+          if ($pfx2 -and (Test-Path $pfx2)) { Remove-Item -Force $pfx2 }
+
+  build-arch:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install system dependencies
+        run: |
+          pacman -Syu --noconfirm rust cargo python nasm cmake git namcap appstream pacman-contrib curl \
+            libx11 libxcursor libxi libxrandr libxkbcommon wayland fontconfig freetype2
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Version guard
+        run: cargo xtask release-check --tag "${GITHUB_REF_NAME}"
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p bic-cli -p bic-gui
+
+      - name: Build Linux tarball
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p dist/built-in-compress-${VER}-x86_64
+          cp target/release/bic dist/built-in-compress-${VER}-x86_64/
+          cp target/release/bic-gui dist/built-in-compress-${VER}-x86_64/
+          cp LICENSE THIRD-PARTY-NOTICES.txt README.md dist/built-in-compress-${VER}-x86_64/
+          tar -C dist -czf dist/built-in-compress-${VER}-x86_64.tar.gz built-in-compress-${VER}-x86_64
+
+      - name: Prepare Arch packaging files
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          cd packaging/arch
+          sed -i "s/^pkgver=.*/pkgver=${VER}/" PKGBUILD
+          curl -L -o "built-in-compress-${VER}.tar.gz" "https://github.com/Ranwiesiel/bic-shrink/archive/refs/tags/v${VER}.tar.gz"
+          updpkgsums
+          useradd -m builder || true
+          chown -R builder:builder .
+          runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
+          namcap PKGBUILD
+
+      - name: Collect Arch artifacts
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p release-artifacts
+          cp dist/built-in-compress-${VER}-x86_64.tar.gz release-artifacts/
+          cp packaging/arch/PKGBUILD release-artifacts/
+          cp packaging/arch/.SRCINFO release-artifacts/
+
+      - name: Upload Arch artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-release
+          path: release-artifacts/*
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-arch]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-artifacts
+
+      - name: Download Arch artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: arch-release
+          path: release-artifacts
+
+      - name: Install Rust toolchain for changelog extract
+        if: hashFiles('CHANGELOG.md') != ''
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Extract release notes
+        run: |
+          if [ -f CHANGELOG.md ]; then
+            cargo xtask changelog-extract "${GITHUB_REF_NAME}" > RELEASE_NOTES.md
+          else
+            printf 'Release %s\n' "${GITHUB_REF_NAME}" > RELEASE_NOTES.md
+          fi
+
+      - name: Generate checksums
+        run: |
+          cd release-artifacts
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: RELEASE_NOTES.md
+          files: |
+            release-artifacts/BuiltInCompress-setup-*
+            release-artifacts/BuiltInCompress-*-x64.msix
+            release-artifacts/built-in-compress-*-windows-x64.zip
+            release-artifacts/built-in-compress-*-x86_64.tar.gz
+            release-artifacts/PKGBUILD
+            release-artifacts/.SRCINFO
+            release-artifacts/SHA256SUMS
+          fail_on_unmatched_files: true
+

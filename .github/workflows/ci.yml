@@ -1,0 +1,132 @@
+﻿name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Windows build tools
+        shell: pwsh
+        run: choco install mingw nasm cmake -y
+
+      - name: Install Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
+          rustup target add wasm32-unknown-unknown --toolchain stable-x86_64-pc-windows-gnu
+          rustup default stable-x86_64-pc-windows-gnu
+
+      - name: Configure toolchain env
+        shell: pwsh
+        run: |
+          $mingwBin = "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin"
+          if (-not (Test-Path (Join-Path $mingwBin "windres.exe"))) {
+            $windresCmd = Get-Command windres.exe -ErrorAction SilentlyContinue
+            if ($windresCmd) { $mingwBin = Split-Path $windresCmd.Source }
+          }
+          $windres = Join-Path $mingwBin "windres.exe"
+          if (-not (Test-Path $windres)) {
+            $windres = (& where.exe windres | Select-Object -First 1)
+          }
+          if (-not $windres -or -not (Test-Path $windres)) { throw "windres.exe not found" }
+          "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BIC_WINDRES=$windres" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $mingwBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Format
+        shell: pwsh
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test workspace
+        shell: pwsh
+        run: cargo test --workspace
+
+      - name: Wasm core check
+        shell: pwsh
+        run: cargo check -p bic-core --target wasm32-unknown-unknown
+
+      - name: Python tests
+        shell: pwsh
+        run: |
+          python integrations/dms/bic-shrink/tests/check_manifest.py
+          python -m unittest discover -s integrations/dms/bic-shrink/tests -p "test_*.py"
+          python packaging/arch/tests/test_pkgbuild.py
+
+      - name: Windows integration tests
+        shell: pwsh
+        run: |
+          $tests = Get-ChildItem integrations/windows/tests/*.test.ps1 | Sort-Object Name
+          if (-not $tests) { throw "No Windows integration tests found" }
+          foreach ($t in $tests) {
+            Write-Host "==> $($t.Name)"
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $t.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Test failed: $($t.Name)" }
+          }
+
+  verify-arch:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install system dependencies
+        shell: bash
+        run: |
+          pacman -Syu --noconfirm rust cargo python nasm cmake git namcap appstream
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure git safe directory
+        shell: bash
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Format
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: Test core crates
+        shell: bash
+        run: cargo test -p bic-core -p bic-cli -p bic-ipc
+
+      - name: Python tests
+        shell: bash
+        run: |
+          python integrations/dms/bic-shrink/tests/check_manifest.py
+          python -m unittest discover -s integrations/dms/bic-shrink/tests -p 'test_*.py'
+          python packaging/arch/tests/test_pkgbuild.py
+
+      - name: Validate PKGBUILD metadata
+        shell: bash
+        run: |
+          cd packaging/arch
+          useradd -m builder || true
+          chown -R builder:builder .
+          runuser -u builder -- makepkg --printsrcinfo > .SRCINFO.generated
+          namcap PKGBUILD
+
+      - name: Validate AppStream metadata
+        shell: bash
+        run: appstreamcli validate --no-net packaging/arch/io.github.ranwiesiel.BuiltInCompress.metainfo.xml
