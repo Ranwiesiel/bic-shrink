@@ -39,6 +39,13 @@ for df in $desktop_files; do
     fi
 done
 
+if [ -e "$target" ]; then
+    backup="$target.bak"
+    printf 'warning: %s already exists; backing up to %s before regenerating\n' "$target" "$backup" >&2
+    rm -rf "$backup"
+    cp -a "$target" "$backup"
+fi
+
 mkdir -p "$target"
 for file in $files; do
     cp "$script_dir/$file" "$target/$file"
@@ -100,6 +107,7 @@ fi
 printf 'Installed bicShrink to %s\n' "$target"
 printf 'Installed desktop entries to %s\n' "$apps_target"
 printf 'Reload after edits: dms ipc call plugins reload bicShrink\n'
+printf 'Note: Open With / Dolphin / Nautilus actions require a running DMS session (dms ipc).\n'
 
 if ! command -v bic >/dev/null 2>&1; then
     printf '\nwarning: bic is not on PATH; the plugin startup check will block activation.\n' >&2

@@ -11,4 +11,3 @@ Categories=Utility;Graphics;Office;
 Keywords=compress;pdf;image;shrink;size;
 MimeType=application/pdf;image/jpeg;image/png;image/webp;
 StartupNotify=true
-StartupWMClass=io.github.ranwiesiel.BuiltInCompress
