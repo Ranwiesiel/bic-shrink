@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Built-in Compress
+GenericName=PDF and image compressor
+Comment=Compress PDFs and images to a target size locally
+Exec=bic-gui %F
+TryExec=bic-gui
+Icon=built-in-compress
+Terminal=false
+Categories=Utility;Graphics;Office;
+Keywords=compress;pdf;image;shrink;size;
+MimeType=application/pdf;image/jpeg;image/png;image/webp;
+StartupNotify=true
+StartupWMClass=io.github.ranwiesiel.BuiltInCompress

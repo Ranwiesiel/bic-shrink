@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.ranwiesiel.BuiltInCompress</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Built-in Compress</name>
+  <summary>Compress PDFs and images to a target size locally</summary>
+  <description>
+    <p>
+      Built-in Compress shrinks PDF and image files to a target size on your own
+      machine. It is designed for upload portals with strict file-size limits and
+      keeps the original file intact by writing a separate compressed copy.
+    </p>
+    <p>
+      It supports PDF, JPEG, PNG, and WebP inputs and offers both a command-line
+      interface and a native desktop GUI.
+    </p>
+  </description>
+  <launchable type="desktop-id">built-in-compress.desktop</launchable>
+  <provides>
+    <binary>bic</binary>
+    <binary>bic-gui</binary>
+  </provides>
+  <categories>
+    <category>Utility</category>
+    <category>Graphics</category>
+    <category>Office</category>
+  </categories>
+  <keywords>
+    <keyword>compress</keyword>
+    <keyword>pdf</keyword>
+    <keyword>image</keyword>
+    <keyword>shrink</keyword>
+  </keywords>
+  <url type="homepage">https://github.com/Ranwiesiel/bic-shrink</url>
+  <url type="bugtracker">https://github.com/Ranwiesiel/bic-shrink/issues</url>
+  <developer id="io.github.ranwiesiel">
+    <name>Ranwiesiel</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0" date="2026-12-14">
+      <description>
+        <p>Initial 1.0 release with CLI, GUI, and Linux packaging.</p>
+      </description>
+    </release>
+  </releases>
+</component>

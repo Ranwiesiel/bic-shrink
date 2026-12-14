@@ -1,0 +1,86 @@
+# Maintainer: Ranwiesiel <ranwiesiel@users.noreply.github.com>
+pkgbase=built-in-compress
+pkgname=('built-in-compress' 'built-in-compress-nautilus')
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Local-only PDF and image compressor with CLI, GUI, and shell integrations'
+arch=('x86_64')
+url='https://github.com/Ranwiesiel/bic-shrink'
+license=('MIT')
+makedepends=('cargo' 'rust' 'nasm' 'cmake')
+source=("$pkgbase-$pkgver.tar.gz::https://github.com/Ranwiesiel/bic-shrink/archive/refs/tags/v$pkgver.tar.gz")
+# release CI runs updpkgsums before publishing
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$srcdir/bic-shrink-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+  mkdir -p .cargo
+  cargo vendor --locked vendor > .cargo/config.toml
+}
+
+build() {
+  cd "$srcdir/bic-shrink-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --release --frozen --offline
+}
+
+check() {
+  cd "$srcdir/bic-shrink-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --release --frozen --offline -p bic-core -p bic-cli -p bic-ipc
+}
+
+package_built-in-compress() {
+  pkgdesc='Local-only PDF and image compressor (CLI and GUI)'
+  depends=('gcc-libs' 'fontconfig' 'freetype2' 'libxkbcommon')
+  optdepends=('ghostscript: PDF raster fallback for difficult documents'
+              'dolphin: KDE/Dolphin context-menu integration'
+              'nautilus-python: Nautilus context-menu integration')
+  install=built-in-compress.install
+
+  cd "$srcdir/bic-shrink-$pkgver"
+
+  install -Dm755 target/release/bic "$pkgdir/usr/bin/bic"
+  install -Dm755 target/release/bic-gui "$pkgdir/usr/bin/bic-gui"
+
+  install -Dm644 packaging/arch/built-in-compress.desktop \
+    "$pkgdir/usr/share/applications/built-in-compress.desktop"
+  install -Dm644 packaging/arch/io.github.ranwiesiel.BuiltInCompress.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/io.github.ranwiesiel.BuiltInCompress.metainfo.xml"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD-PARTY-NOTICES.txt \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.txt"
+
+  # DMS plugin payload (kept verbatim; bic-shrink-setup copies + substitutes per-user).
+  install -dm755 "$pkgdir/usr/share/built-in-compress/dms/bic-shrink"
+  cp -a integrations/dms/bic-shrink/. "$pkgdir/usr/share/built-in-compress/dms/bic-shrink/"
+  chmod 755 "$pkgdir/usr/share/built-in-compress/dms/bic-shrink/install.sh"
+  chmod 755 "$pkgdir/usr/share/built-in-compress/dms/bic-shrink/open-with.py"
+
+  install -Dm755 packaging/arch/bic-shrink-setup "$pkgdir/usr/bin/bic-shrink-setup"
+
+  # System-wide Dolphin service menu with the wrapper path resolved.
+  install -dm755 "$pkgdir/usr/share/kio/servicemenus"
+  sed 's|@PLUGIN_DIR@|/usr/share/built-in-compress/dms/bic-shrink|g' \
+    integrations/dms/bic-shrink/dolphin/bic-compress.desktop \
+    > "$pkgdir/usr/share/kio/servicemenus/bic-compress.desktop"
+  chmod 644 "$pkgdir/usr/share/kio/servicemenus/bic-compress.desktop"
+}
+
+package_built-in-compress-nautilus() {
+  pkgdesc='Nautilus context-menu extension for Built-in Compress'
+  depends=('nautilus-python' 'built-in-compress')
+
+  cd "$srcdir/bic-shrink-$pkgver"
+
+  install -dm755 "$pkgdir/usr/share/nautilus-python/extensions"
+  sed 's|@WRAPPER@|/usr/share/built-in-compress/dms/bic-shrink/open-with.py|g' \
+    integrations/dms/bic-shrink/nautilus/bic_compress.py \
+    > "$pkgdir/usr/share/nautilus-python/extensions/bic_compress.py"
+  chmod 644 "$pkgdir/usr/share/nautilus-python/extensions/bic_compress.py"
+}
