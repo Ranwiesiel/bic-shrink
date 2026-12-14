@@ -17,7 +17,12 @@ round-trip is involved.
 
 ## Demo
 
-Media will be added here. Drop the captured assets into `docs/assets/`:
+A standalone presentation page with an interactive, in-browser compression demo lives at
+[`docs/index.html`](docs/index.html). Open the file directly in a browser, or serve `docs/`
+with `python3 -m http.server`. The page makes no network requests. It is also the entry point
+for the repository's GitHub Pages site when Pages is enabled from the `docs/` folder.
+
+Captured product media will be added here. Drop the assets into `docs/assets/`:
 
 | Asset | Shows |
 |---|---|

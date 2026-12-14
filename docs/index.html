@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Built-in Compress — shrink PDFs and images, offline</title>
+  <meta name="description" content="An offline compressor that lives in your file manager's right-click menu. Shrink PDFs and images to a hard upload limit — no account, no upload, no network code.">
+  <meta name="theme-color" content="#080b10">
+  <meta property="og:title" content="Built-in Compress — shrink it, keep it, ship it">
+  <meta property="og:description" content="Offline PDF and image compression to an exact upload limit, from your right-click menu.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23080b10'/%3E%3Cpath d='M26 20 16 32l10 12M38 20l10 12-10 12' fill='none' stroke='%23c6f24e' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <svg class="sprite" aria-hidden="true" width="0" height="0" focusable="false">
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 5.5A2.5 2.5 0 0 0 12.5 3h-7A2.5 2.5 0 0 0 3 5.5v7A2.5 2.5 0 0 0 5.5 15"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5a3.1 3.1 0 0 0-.9-2.4c3-.3 6.1-1.5 6.1-6.7A5.2 5.2 0 0 0 19 4.2a4.8 4.8 0 0 0-.1-3.5S17.7.3 15 2.2a13.4 13.4 0 0 0-6 0C6.3.3 5.1.7 5.1.7a4.8 4.8 0 0 0-.1 3.5 5.2 5.2 0 0 0-1.4 3.6c0 5.2 3.1 6.4 6.1 6.7A3.1 3.1 0 0 0 9 17.5V21"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-5 4 4 3-3 4 4"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.3 8 11 4.6-1.7 8-6 8-11V5z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10m4 0h2M4 17h2m4 0h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4m-6 6 6-6 6 6M4 20h16"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-drag" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.4"/><circle cx="15" cy="6" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="18" r="1.4"/><circle cx="15" cy="18" r="1.4"/></symbol>
+  </svg>
+
+  <div class="page-glow" aria-hidden="true"></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="site-header" id="header">
+    <div class="shell nav">
+      <a class="brand" href="#top" aria-label="Built-in Compress, home">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span></span>
+        <span class="brand-name">built-in<span class="brand-dim">/compress</span></span>
+      </a>
+
+      <nav class="nav-links" id="nav-links" aria-label="Main navigation">
+        <a href="#demo">Try it</a>
+        <a href="#features">Features</a>
+        <a href="#how">How it works</a>
+        <a href="#interfaces">Interfaces</a>
+        <a href="#install">Install</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="icon-btn theme-toggle" type="button" aria-label="Switch to light theme" title="Toggle theme">
+          <svg class="icon icon-sun"><use href="#i-sun"/></svg>
+          <svg class="icon icon-moon"><use href="#i-moon"/></svg>
+        </button>
+        <a class="icon-btn hide-sm" href="https://github.com/Ranwiesiel/bic-shrink" target="_blank" rel="noopener noreferrer" aria-label="View the source on GitHub">
+          <svg class="icon"><use href="#i-github"/></svg>
+        </a>
+        <a class="btn btn-sm btn-primary nav-cta" href="#install">Get it <svg class="icon"><use href="#i-arrow"/></svg></a>
+        <button class="icon-btn nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Open menu">
+          <svg class="icon icon-open"><use href="#i-menu"/></svg>
+          <svg class="icon icon-close"><use href="#i-close"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- HERO -->
+    <section class="hero" id="top">
+      <div class="shell hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow reveal"><span class="dot"></span> Offline by design · MIT / Apache-2.0</p>
+          <h1 class="reveal" style="--delay:.05s">Shrink it.<br>Keep it.<br><span class="accent-text">Ship it.</span></h1>
+          <p class="lede reveal" style="--delay:.1s">
+            A compressor that lives in your right-click menu. Drop a PDF or image onto a
+            hard upload limit — 500&nbsp;KB, 1&nbsp;MB, 2&nbsp;MB — without sending a single byte anywhere.
+          </p>
+          <div class="hero-actions reveal" style="--delay:.15s">
+            <a class="btn btn-primary" href="#demo">Try the live demo <svg class="icon"><use href="#i-arrow"/></svg></a>
+            <a class="btn btn-ghost" href="https://github.com/Ranwiesiel/bic-shrink" target="_blank" rel="noopener noreferrer">
+              <svg class="icon"><use href="#i-github"/></svg> View source
+            </a>
+          </div>
+          <ul class="hero-facts reveal" style="--delay:.2s">
+            <li><strong>0</strong> network calls</li>
+            <li><strong>0</strong> accounts</li>
+            <li><strong>0</strong> overwritten originals</li>
+          </ul>
+        </div>
+
+        <div class="hero-visual reveal" style="--delay:.12s" aria-hidden="true">
+          <div class="mock-window">
+            <div class="mock-titlebar">
+              <span class="traffic"><i></i><i></i><i></i></span>
+              <span>Downloads</span>
+              <span class="traffic-spacer"></span>
+            </div>
+            <div class="mock-body">
+              <div class="file-row"><span class="file-ic pdf">PDF</span><span class="file-name">transcript.pdf</span><span class="file-size">820 KB</span></div>
+              <div class="file-row selected"><span class="file-ic img"><svg class="icon"><use href="#i-image"/></svg></span><span class="file-name">scan.pdf</span><span class="file-size">2.5 MB</span></div>
+              <div class="file-row"><span class="file-ic img"><svg class="icon"><use href="#i-image"/></svg></span><span class="file-name">photo.jpg</span><span class="file-size">3.1 MB</span></div>
+              <div class="file-row"><span class="file-ic pdf">PDF</span><span class="file-name">notes.pdf</span><span class="file-size">140 KB</span></div>
+
+              <div class="context-menu">
+                <div class="menu-row">Open <span class="menu-key">↵</span></div>
+                <div class="menu-row">Open with… <svg class="icon tiny"><use href="#i-chevron"/></svg></div>
+                <div class="menu-sep"></div>
+                <div class="menu-row active">Compress with Built-in <svg class="icon tiny"><use href="#i-chevron"/></svg></div>
+                <div class="submenu">
+                  <div class="sub-row hit">To 500 KB <span class="kbd">500k</span></div>
+                  <div class="sub-row">To 1 MB <span class="kbd">1m</span></div>
+                  <div class="sub-row">To 2 MB <span class="kbd">2m</span></div>
+                  <div class="sub-sep"></div>
+                  <div class="sub-row dim">Custom…</div>
+                </div>
+                <div class="menu-sep"></div>
+                <div class="menu-row">Properties</div>
+              </div>
+            </div>
+
+            <div class="result-card">
+              <div class="result-head"><span class="live-dot"></span> Compressing <b>scan.pdf</b><span class="result-status" id="hero-status">working…</span></div>
+              <div class="result-track"><span class="result-fill" id="hero-fill"></span></div>
+              <div class="result-foot">
+                <span class="from">2.5 MB</span>
+                <svg class="icon"><use href="#i-arrow"/></svg>
+                <span class="to" id="hero-size">2.5 MB</span>
+                <span class="saved" id="hero-saved">−0%</span>
+              </div>
+            </div>
+          </div>
+          <div class="float-chip chip-one"><svg class="icon"><use href="#i-lock"/></svg> no upload</div>
+          <div class="float-chip chip-two"><svg class="icon"><use href="#i-check"/></svg> text stays selectable</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TRUST STRIP -->
+    <div class="strip">
+      <div class="shell strip-inner reveal">
+        <span>Local-first</span><i></i>
+        <span>Deterministic targeting</span><i></i>
+        <span>PDF + JPEG / PNG / WebP</span><i></i>
+        <span>Windows 11 · Linux</span><i></i>
+        <span>Open source</span>
+      </div>
+    </div>
+
+    <!-- LIVE DEMO -->
+    <section class="section demo-section" id="demo">
+      <div class="shell">
+        <div class="section-head reveal">
+          <p class="eyebrow"><span class="dot"></span> 01 / Live demo</p>
+          <h2>See the size search<br>work on a real file.</h2>
+          <p class="section-lede">This is the same idea as the CLI — find the highest quality that fits, then stop. It runs entirely in your browser: your image is decoded, encoded and discarded on this tab. Nothing is uploaded.</p>
+        </div>
+
+        <div class="demo-grid reveal" style="--delay:.1s">
+          <div class="demo-card">
+            <div class="demo-toolbar">
+              <div class="segmented" role="group" aria-label="Target size preset">
+                <button class="seg is-active" type="button" data-target="512000">500 KB</button>
+                <button class="seg" type="button" data-target="1048576">1 MB</button>
+                <button class="seg" type="button" data-target="2097152">2 MB</button>
+                <button class="seg" type="button" data-target="custom">Custom</button>
+              </div>
+              <div class="custom-target" id="custom-target" hidden>
+                <input id="custom-value" type="number" min="1" step="1" value="750" inputmode="numeric" aria-label="Custom target size">
+                <select id="custom-unit" aria-label="Custom target unit">
+                  <option value="1024">KB</option>
+                  <option value="1048576" selected>MB</option>
+                </select>
+              </div>
+              <label class="field-label" for="out-format">Output</label>
+              <select id="out-format" aria-label="Output format">
+                <option value="auto">Auto</option>
+                <option value="image/webp">WebP</option>
+                <option value="image/jpeg">JPEG</option>
+              </select>
+            </div>
+
+            <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Drop an image here or press Enter to browse">
+              <input type="file" id="file-input" accept="image/jpeg,image/png,image/webp" hidden>
+              <div class="drop-inner">
+                <div class="drop-icon"><svg class="icon"><use href="#i-upload"/></svg></div>
+                <p class="drop-title">Drop an image here</p>
+                <p class="drop-sub">JPG, PNG or WebP · or <span class="linklike">browse files</span></p>
+              </div>
+              <div class="drop-preview" id="drop-preview" hidden>
+                <img id="preview-img" alt="Selected image preview">
+                <div class="preview-meta">
+                  <strong id="preview-name">—</strong>
+                  <span id="preview-size">—</span>
+                  <button class="text-btn" type="button" id="clear-file">Replace</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="demo-status" id="demo-status" role="status" aria-live="polite">
+              <span class="status-mark" id="status-mark"></span><span id="status-text">Waiting for a file.</span>
+            </div>
+
+            <div class="result-panel" id="result-panel" hidden>
+              <div class="result-headline">
+                <div><span class="stat-label">Before</span><strong id="stat-before">—</strong></div>
+                <svg class="icon arrow-mid"><use href="#i-arrow"/></svg>
+                <div><span class="stat-label">After</span><strong class="accent-text" id="stat-after">—</strong></div>
+                <div class="reduction"><span class="stat-label">Saved</span><strong id="stat-saved">—</strong></div>
+              </div>
+              <div class="result-detail">
+                <span id="detail-quality">—</span><span id="detail-format">—</span><span id="detail-ms">—</span>
+              </div>
+              <div class="bar-compare">
+                <div class="bar-line"><span>Before</span><div class="bar-track"><i class="bar-before" id="bar-before"></i></div></div>
+                <div class="bar-line"><span>After</span><div class="bar-track"><i class="bar-after" id="bar-after"></i></div></div>
+              </div>
+              <a class="btn btn-primary btn-block" id="download-btn" href="#" download disabled>
+                <svg class="icon"><use href="#i-arrow-down"/></svg> Download compressed file
+              </a>
+            </div>
+          </div>
+
+          <aside class="demo-notes">
+            <h3>What the search does</h3>
+            <ol class="steps-list">
+              <li><span>01</span><div><strong>Decode locally</strong><p>The image is drawn to a canvas in your tab.</p></div></li>
+              <li><span>02</span><div><strong>Binary-search quality</strong><p>Seven encode passes bracket the largest blob that still fits.</p></div></li>
+              <li><span>03</span><div><strong>Step down if needed</strong><p>If the floor quality is still too big, it reduces dimensions and retries.</p></div></li>
+              <li><span>04</span><div><strong>Report honestly</strong><p>No target? You get the closest achievable size — never a silent miss.</p></div></li>
+            </ol>
+            <div class="note-box"><svg class="icon"><use href="#i-shield"/></svg><p>The shipped tool does this in Rust with mozjpeg, oxipng and a WebP encoder — no browser, no upload, no subprocesses in the core engine.</p></div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURES -->
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-head reveal">
+          <p class="eyebrow"><span class="dot"></span> 02 / Highlights</p>
+          <h2>Opinionated about the<br>parts that matter.</h2>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card reveal" style="--delay:.02s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-sliders"/></svg></div>
+            <h3>Target first, quality second</h3>
+            <p>You name the ceiling. The engine searches for the highest quality that fits, with a small safety headroom, then stops.</p>
+            <span class="feature-index">01</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.07s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-file"/></svg></div>
+            <h3>PDFs stay PDFs</h3>
+            <p>Pages and selectable text survive the trip. Nothing is rasterised into a different format behind your back.</p>
+            <span class="feature-index">02</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.12s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-shield"/></svg></div>
+            <h3>Offline is a property,<br>not a promise</h3>
+            <p>No account, no telemetry, no network code in the shipped product. The core engine is checked against <code>wasm32</code> as a purity gate.</p>
+            <span class="feature-index">03</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.17s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-image"/></svg></div>
+            <h3>Document or photo?</h3>
+            <p>Content is auto-detected and tuned accordingly, with a manual <code>--policy document</code> override when you know better.</p>
+            <span class="feature-index">04</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.22s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-check"/></svg></div>
+            <h3>Truthful failures</h3>
+            <p>Unreachable target? You get the closest achievable size and a distinct exit code. One bad file never fails the batch.</p>
+            <span class="feature-index">05</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.27s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-lock"/></svg></div>
+            <h3>Pre-flight warnings</h3>
+            <p>Encrypted PDFs are a hard stop. Signed PDFs and animated WebP files ask first. Originals are never overwritten.</p>
+            <span class="feature-index">06</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- HOW IT WORKS -->
+    <section class="section how-section" id="how">
+      <div class="shell">
+        <div class="section-head reveal">
+          <p class="eyebrow"><span class="dot"></span> 03 / Architecture</p>
+          <h2>Thin shells.<br>One serious engine.</h2>
+          <p class="section-lede">Every integration builds a request, launches a binary and renders a report. All compression lives in <code>bic-core</code> — platform-neutral, no subprocesses, no OS threads, no platform branches.</p>
+        </div>
+
+        <div class="pipeline reveal" style="--delay:.08s">
+          <div class="pipe-node"><span class="pipe-tag">ENTRY POINTS</span><strong>Context menu · launcher</strong><small>Dolphin · Nautilus · drag &amp; drop</small></div>
+          <div class="pipe-arrow"><svg class="icon"><use href="#i-arrow"/></svg></div>
+          <div class="pipe-node"><span class="pipe-tag">BRIDGE</span><strong>bic-ipc</strong><small>frozen schema 1 request + report</small></div>
+          <div class="pipe-arrow"><svg class="icon"><use href="#i-arrow"/></svg></div>
+          <div class="pipe-node core"><span class="pipe-tag">ENGINE</span><strong>bic-core</strong><small>search · encoders · PDF tiers · policy · probe</small></div>
+          <div class="pipe-arrow"><svg class="icon"><use href="#i-arrow"/></svg></div>
+          <div class="pipe-node out"><span class="pipe-tag">OUTPUT</span><strong>&lt;name&gt;-compressed</strong><small>written beside the original</small></div>
+        </div>
+
+        <div class="crate-grid reveal" style="--delay:.12s">
+          <div><code>crates/bic-core</code><span>engine · size search · encoders · PDF tiers</span></div>
+          <div><code>crates/bic-cli</code><span>headless <code>bic</code> command</span></div>
+          <div><code>crates/bic-gui</code><span>Slint GUI · progress · drag &amp; drop</span></div>
+          <div><code>crates/bic-ipc</code><span>shared request / report types</span></div>
+          <div><code>crates/bic-win-shell</code><span>Windows COM shell extension</span></div>
+          <div><code>integrations/dms</code><span>launcher · widget · daemon · file managers</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- NUMBERS -->
+    <section class="section perf-section">
+      <div class="shell perf-grid">
+        <div class="perf-copy reveal">
+          <p class="eyebrow"><span class="dot"></span> 04 / Measured</p>
+          <h2>Fast because<br>it is local.</h2>
+          <p class="section-lede">Release CLI on the reference Windows host. Time scales with source size and target — there is no upload or network round-trip to wait on.</p>
+          <p class="fineprint">Measured figures from the project README. Your hardware will differ.</p>
+        </div>
+        <div class="perf-cards">
+          <article class="perf-card reveal" style="--delay:.08s">
+            <div class="perf-top"><span class="perf-icon"><svg class="icon"><use href="#i-image"/></svg></span><span class="perf-case">Screenshot → 50 KB</span></div>
+            <div class="perf-number"><span data-count="0.27" data-decimals="2">0.00</span><small>s</small></div>
+            <div class="perf-bar"><i data-width="34%"></i></div>
+            <p>72 KB source · JPEG</p>
+          </article>
+          <article class="perf-card reveal" style="--delay:.14s">
+            <div class="perf-top"><span class="perf-icon"><svg class="icon"><use href="#i-file"/></svg></span><span class="perf-case">Scanned PDF → 500 KB</span></div>
+            <div class="perf-number"><span data-count="1.2" data-decimals="1">0.0</span><small>s</small></div>
+            <div class="perf-bar"><i data-width="100%"></i></div>
+            <p>2.5 MB source · PDF tiers</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- INTERFACES -->
+    <section class="section" id="interfaces">
+      <div class="shell">
+        <div class="section-head reveal">
+          <p class="eyebrow"><span class="dot"></span> 05 / Interfaces</p>
+          <h2>Four ways in.<br>One result.</h2>
+          <p class="section-lede">Pick the surface that fits your workflow. Every path converges on the same engine and the same <code>-compressed</code> file.</p>
+        </div>
+
+        <div class="tabs reveal" style="--delay:.08s">
+          <div class="tab-list" role="tablist" aria-label="Ways to use Built-in Compress">
+            <button class="tab is-active" role="tab" id="tab-menu" aria-controls="panel-menu" aria-selected="true" type="button"><svg class="icon"><use href="#i-monitor"/></svg> Context menu</button>
+            <button class="tab" role="tab" id="tab-launcher" aria-controls="panel-launcher" aria-selected="false" tabindex="-1" type="button"><svg class="icon"><use href="#i-terminal"/></svg> DMS launcher</button>
+            <button class="tab" role="tab" id="tab-cli" aria-controls="panel-cli" aria-selected="false" tabindex="-1" type="button"><svg class="icon"><use href="#i-terminal"/></svg> CLI</button>
+            <button class="tab" role="tab" id="tab-gui" aria-controls="panel-gui" aria-selected="false" tabindex="-1" type="button"><svg class="icon"><use href="#i-sliders"/></svg> GUI</button>
+          </div>
+
+          <div class="tab-panels">
+            <div class="tab-panel is-active" role="tabpanel" id="panel-menu" aria-labelledby="tab-menu" tabindex="0">
+              <p>Right-click a supported file, expand <strong>Compress with Built-in</strong>, choose a preset. On Linux the same presets appear in DMS Open With, Dolphin's service menu and Nautilus's submenu — or drag a file onto the DMS bar pill.</p>
+              <div class="code-block"><div class="code-bar"><span>file manager</span><button class="copy-btn" type="button">Copy</button></div><pre><code>right-click scan.pdf
+  → Compress with Built-in
+      → To 500 KB
+      → To 1 MB
+      → To 2 MB
+      → Custom…</code></pre></div>
+            </div>
+            <div class="tab-panel" role="tabpanel" id="panel-launcher" aria-labelledby="tab-launcher" tabindex="0" hidden>
+              <p>Open the shell and type a query. Paths must be absolute or start with <code>~</code>; spaces and Unicode are preserved, with no shell expansion.</p>
+              <div class="code-block"><div class="code-bar"><span>Dux Modular Shell</span><button class="copy-btn" type="button">Copy</button></div><pre><code>!shrink /home/me/scan.pdf            # choose a preset
+!shrink 500k /home/me/scan.pdf       # compress immediately
+!shrink 1,5m ~/Downloads/photo.jpg
+!shrink continue                     # confirm a warned file</code></pre></div>
+            </div>
+            <div class="tab-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" tabindex="0" hidden>
+              <p>Headless, scriptable, quiet. Targets accept <code>500k</code>, <code>500 KB</code>, <code>1,5 MB</code>, <code>2mb</code> or a raw byte count.</p>
+              <div class="code-block"><div class="code-bar"><span>bash</span><button class="copy-btn" type="button">Copy</button></div><pre><code>bic compress --target 500k -- ./transcript.pdf
+bic compress --target 1mb --policy document -- ./scan1.png ./scan2.png
+bic compress --target 2mb --json -- ./report.pdf &gt; report.json
+bic probe --json -- ./report.pdf       # pre-flight metadata
+bic merge --target 2mb -- ./page1.png ./page2.png</code></pre></div>
+            </div>
+            <div class="tab-panel" role="tabpanel" id="panel-gui" aria-labelledby="tab-gui" tabindex="0" hidden>
+              <p>A compact progress window for presets, a full Custom window for control, and a frozen <code>schema: 1</code> request file for shell integrations.</p>
+              <div class="code-block"><div class="code-bar"><span>bash</span><button class="copy-btn" type="button">Copy</button></div><pre><code>bic-gui --preset 500k -- ./transcript.pdf
+bic-gui ./transcript.pdf
+bic-gui --request request.json</code></pre></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SAFETY / STATUS -->
+    <section class="section safety-section" id="safety">
+      <div class="shell safety-grid">
+        <div class="reveal">
+          <p class="eyebrow"><span class="dot"></span> 06 / Guardrails</p>
+          <h2>It refuses to<br>surprise you.</h2>
+          <p class="section-lede">Compression is the easy part. Knowing when <em>not</em> to compress is what makes this safe to put in a context menu.</p>
+        </div>
+        <div class="safety-list">
+          <div class="safety-item reveal" style="--delay:.04s"><span class="safety-ic bad"><svg class="icon"><use href="#i-lock"/></svg></span><div><strong>Encrypted PDFs</strong><p>Hard stop. No output is written.</p></div><span class="safety-tag">refuse</span></div>
+          <div class="safety-item reveal" style="--delay:.09s"><span class="safety-ic warn"><svg class="icon"><use href="#i-file"/></svg></span><div><strong>Signed PDFs</strong><p>A confirmation click is required first.</p></div><span class="safety-tag">confirm</span></div>
+          <div class="safety-item reveal" style="--delay:.14s"><span class="safety-ic warn"><svg class="icon"><use href="#i-image"/></svg></span><div><strong>Animated WebP</strong><p>Warned before any frame is touched.</p></div><span class="safety-tag">confirm</span></div>
+          <div class="safety-item reveal" style="--delay:.19s"><span class="safety-ic good"><svg class="icon"><use href="#i-check"/></svg></span><div><strong>Original files</strong><p>Never overwritten. A new <code>-compressed</code> file is written beside them.</p></div><span class="safety-tag">always</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- INSTALL -->
+    <section class="section install-section" id="install">
+      <div class="shell">
+        <div class="section-head reveal">
+          <p class="eyebrow"><span class="dot"></span> 07 / Install</p>
+          <h2>Two platforms.<br>Same binary core.</h2>
+        </div>
+        <div class="install-grid">
+          <article class="install-card reveal" style="--delay:.06s">
+            <div class="install-top"><span class="os-mark">⊞</span><div><h3>Windows 11</h3><p>x64 · context menu installer</p></div></div>
+            <ol><li>Download <code>BuiltInCompress-setup.exe</code></li><li>Run as administrator</li><li>Right-click any supported file</li></ol>
+            <a class="btn btn-ghost btn-block" href="https://github.com/Ranwiesiel/bic-shrink/releases" target="_blank" rel="noopener noreferrer">View releases <svg class="icon"><use href="#i-arrow"/></svg></a>
+          </article>
+          <article class="install-card reveal" style="--delay:.12s">
+            <div class="install-top"><span class="os-mark">🐧</span><div><h3>Linux</h3><p>DMS 2.1.2 · Dolphin · Nautilus</p></div></div>
+            <div class="code-block compact"><div class="code-bar"><span>bash</span><button class="copy-btn" type="button">Copy</button></div><pre><code>cargo install --path crates/bic-cli
+bash integrations/dms/bic-shrink/install.sh</code></pre></div>
+            <p class="install-hint">Then: Settings → Plugins → Scan for Plugins → enable <strong>Built-in Compress</strong> → <code>dms ipc call plugins reload bicShrink</code></p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- CTA -->
+    <section class="cta-section">
+      <div class="shell cta-inner reveal">
+        <div class="cta-grid-bg" aria-hidden="true"></div>
+        <p class="eyebrow"><span class="dot"></span> Open source · MIT OR Apache-2.0</p>
+        <h2>Your files never<br>leave your machine.</h2>
+        <p>Read the design docs, run the tests, or install it today. The engine is small enough to audit and pure enough to compile to WebAssembly.</p>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="https://github.com/Ranwiesiel/bic-shrink" target="_blank" rel="noopener noreferrer">Star on GitHub <svg class="icon"><use href="#i-arrow"/></svg></a>
+          <a class="btn btn-ghost" href="#demo">Back to the demo</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-inner">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"><span></span><span></span></span><span class="brand-name">built-in<span class="brand-dim">/compress</span></span></a>
+      <p>Offline compression, from the files you already have.</p>
+      <div class="footer-links"><a href="#demo">Demo</a><a href="#features">Features</a><a href="#install">Install</a><a href="https://github.com/Ranwiesiel/bic-shrink" target="_blank" rel="noopener noreferrer">Source</a></div>
+      <span class="footer-note">MIT OR Apache-2.0</span>
+    </div>
+  </footer>
+</body>
+</html>
