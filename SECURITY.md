@@ -26,7 +26,7 @@ Windows release artifacts are signed with a self-signed code-signing certificate
 - Subject: `CN=Ronggo`
 - SHA-1 thumbprint (pinned): `834A05506F3367EBA20B3096AD9DA5DB6374CA58`
 
-The installer shows a **Publisher certificate** consent page that is unchecked by default. It names the subject and thumbprint and states that this is a self-signed certificate.
+The installer shows a **Publisher certificate** consent page that is unchecked by default. It shows the pinned SHA-1 thumbprint and states that this is a self-signed certificate.
 
 If you consent, `trust-package-signer.ps1` imports the certificate into `LocalMachine\TrustedPeople` only. Before importing it validates that:
 

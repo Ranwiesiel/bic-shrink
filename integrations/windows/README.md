@@ -12,7 +12,10 @@ require PowerShell modules.
 
 The supported build toolchain for 1.0 is the pinned GNU toolchain:
 
-- Rust toolchain: `stable-x86_64-pc-windows-gnu` (see `rust-toolchain.toml`)
+- Rust target/toolchain: `stable-x86_64-pc-windows-gnu` (select it with
+  `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu` or
+  `rustup toolchain install stable-x86_64-pc-windows-gnu`; `rust-toolchain.toml`
+  pins `stable`, which is not the Windows GNU build path)
 - MinGW `windres.exe` (or set `BIC_WINDRES` / `WINDRES`)
 - NASM and CMake (for dependency builds)
 - Inno Setup 6 (`iscc.exe`) for the installer
@@ -30,9 +33,16 @@ the GNU toolchain; MSVC/`rc.exe` support is a follow-up item.
 
 ## Build
 
+Set `BIC_APP_MANIFEST` before building `bic-gui` when you need the GUI's
+embedded Win32 side-by-side identity to match the stamped package identity
+(`crates/bic-gui/build.rs` reads it at build time). For a release build, point
+it at the stamped identity resource produced by `cargo xtask stamp-msix-identity`
+(see below); keep that file outside `staging\`.
+
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
+$env:BIC_APP_MANIFEST = '.\integrations\windows\identity\app.manifest'  # optional; use the stamped release identity for release builds
 cargo build --release -p bic-gui -p bic-cli -p bic-win-shell
 ```
 
@@ -53,13 +63,19 @@ for the packaged names (`bic-win-shell.dll` and the dev-named copy) via
 Generate the release certificate **once**, outside the repository:
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\new-release-cert.ps1
+$env:BIC_PFX_PASSWORD = '<strong password; do not print or commit>'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\new-release-cert.ps1 `
+  -PfxPath 'C:\secure\path\outside-repo\bic-release.pfx' `
+  -ExpectedSignerOut '.\integrations\windows\expected-signer.txt'
 ```
 
-The script creates an RSA-3072, SHA-256, 10-year, code-signing-only
+The script requires `-PfxPath` (must be outside the repository) and reads the
+PFX password from `BIC_PFX_PASSWORD` (it refuses when the variable is empty and
+never prints it). It creates an RSA-3072, SHA-256, 10-year, code-signing-only
 self-signed certificate for `CN=Ronggo` (`BasicConstraints CA:false`). It
-exports a password-protected PFX to a path **outside the repository**, prints
-the subject and SHA-1 thumbprint, and writes `integrations/windows/expected-signer.txt`:
+exports the password-protected PFX to `-PfxPath`, prints the subject and SHA-1
+thumbprint, and writes `expected-signer.txt` only when `-ExpectedSignerOut` is
+passed:
 
 ```text
 subject=CN=Ronggo
@@ -78,8 +94,8 @@ identity resource from the same publisher value:
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
-cargo xtask stamp-manifest --mode release --out .\integrations\windows\staging\AppxManifest.xml
-cargo xtask stamp-msix-identity --publisher "CN=Ronggo" --out .\integrations\windows\identity\app.manifest
+cargo xtask stamp-manifest --mode release --out .\integrations\windows\staging\AppxManifest.xml --publisher 'CN=Ronggo'
+cargo xtask stamp-msix-identity --publisher 'CN=Ronggo' --out .\integrations\windows\identity\app.manifest
 ```
 
 These are **different manifests** and must not be confused:
@@ -103,7 +119,6 @@ Prepare a staging directory containing the built binaries, the stamped
 Sign the binaries and package with the release certificate:
 
 ```powershell
-$env:BIC_APP_MANIFEST = '.\integrations\windows\identity\app.manifest'
 $env:BIC_PFX_PASSWORD = '<secret supplied by the operator, never printed>'
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\sign.ps1 `
@@ -137,24 +152,28 @@ never copies from or modifies a source file.
 
 ## Installer / uninstall flow (what ships)
 
-`BuiltInCompress-setup-<version>.exe` (`PrivilegesRequired=admin`, installs to
-`{autopf}\Built-in Compress`) does:
+`BuiltInCompress-setup-<version>.exe` (`ArchitecturesInstallIn64BitMode=x64compatible`,
+`PrivilegesRequired=admin`, installs to `{autopf}\Built-in Compress`, i.e.
+`C:\Program Files\Built-in Compress` on x64 Windows) does:
 
 1. Stops `bic-gui.exe` if running.
-2. Shows a **Publisher certificate** consent page (unchecked by default) naming
-   the subject and pinned thumbprint.
+2. Shows a **Publisher certificate** consent page (unchecked by default) showing
+   the pinned SHA-1 thumbprint.
 3. Runs `trust-package-signer.ps1 -Package ... -ExpectedSignerFile ...` only when
    the user consented. The script validates the signer subject/thumbprint, self-
    signed chain, code-signing-only EKU, and `CA:false`, then adds the cert to
    `LocalMachine\TrustedPeople` only. It never touches `Root`, `AuthRoot`, or
    `CA`.
-4. Runs `uninstall-menu.ps1` to clean previous registration, then
-   `install-menu.ps1 -InstallDir ... -Package ... -ExpectedSignerFile ...`.
+4. Runs `uninstall-menu.ps1` with `-NoExplorerRestart` to clean previous
+   registration, then `install-menu.ps1 -InstallDir ... -Package ... -ExpectedSignerFile ...`.
 5. `install-menu.ps1` registers the sparse package for the installing account.
-   On upgrade it registers in place; on downgrade it deregisters then registers.
-   If registration fails (or is simulated), it falls back to the legacy
-   `register.ps1` menu, writes `MenuMode=legacy`, and keeps the product usable.
-6. Restarts Explorer once so the menu is visible (open Explorer windows close).
+   In the installer flow this is a reinstall (step 4 removes the previous
+   registration first). When run standalone, `install-menu.ps1` upgrades in place
+   or handles downgrade by deregistering then registering. If registration fails
+   (or is simulated), it falls back to the legacy `register.ps1` menu, writes
+   `MenuMode=legacy`, and keeps the product usable.
+6. Restarts Explorer once (from `install-menu.ps1`) so the menu is visible (open
+   Explorer windows close).
 
 Uninstall runs `uninstall-menu.ps1`, which:
 
@@ -211,6 +230,12 @@ package/certificate as appropriate for your machine. Do not use the release PFX.
 registration helpers (also support `-Preview`). `unregister-sparse.ps1` accepts
 only `BuiltInCompress` as the package name.
 
+SmartScreen reputation is not provided by the self-signed certificate; a public
+CA/EV certificate is required for reputation (out of scope for 1.0).
+
+If `dllhost.exe` holds a lock on the shell DLL during a dev rebuild, release it
+with `taskkill /f /im dllhost.exe` and then restart Explorer.
+
 ## Certificate removal
 
 The uninstaller removes the pinned thumbprint from `LocalMachine\TrustedPeople`
@@ -237,4 +262,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\t
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\manifest.test.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\package.test.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\exports.test.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\trust-signer.test.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\integrations\windows\tests\install-menu.test.ps1
 ```

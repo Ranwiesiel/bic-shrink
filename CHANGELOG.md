@@ -26,5 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Self-signed publisher.** The Windows installer is signed with a self-signed certificate. SmartScreen may warn, and installation trusts the pinned publisher in `LocalMachine\TrustedPeople` only after explicit consent.
 - **Per-account menu.** The Windows sparse-package menu is registered for the installing user account only. Machine-wide provisioning (`Add-AppxProvisionedPackage`) is out of scope for 1.0.
 - **Ghostscript sandbox.** PDF tier 2 invokes Ghostscript with `-dSAFER`, null stdio, private temp files, and a 120 s timeout, but there is no OS job-object sandbox. This is a documented limitation, not a security guarantee.
+- **MSVC unsupported.** The supported Windows build toolchain is the pinned `stable-x86_64-pc-windows-gnu` + MinGW path; MSVC/`rc.exe` is not supported in 1.0.
+- **PFX loss means no in-place updates.** Losing the release signing PFX breaks MSIX in-place upgrades; recovery is uninstall + reinstall with the new publisher identity (rotation is not an in-place update).
+- **Defender false positives.** Signing every binary with one identity mitigates false positives; if a detection occurs, the release notes carry the detection name and submission id.
+- **Build hygiene.** Release builds should be warning-clean; unused dependencies / dead code found during release prep are cleared rather than shipped as warnings.
 - **Explorer restart on install.** The installer restarts Explorer once so the menu is visible immediately; open File Explorer windows close.
 - **Config kept on uninstall.** `%APPDATA%\BuiltInCompress\config.toml` is intentionally left behind on uninstall.

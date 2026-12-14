@@ -18,6 +18,7 @@ AppId={#AppId}
 AppVersion={#AppVersion}
 DefaultDirName={autopf}\Built-in Compress
 DefaultGroupName={#AppName}
+ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 OutputDir=..\output
 OutputBaseFilename=BuiltInCompress-setup
@@ -57,7 +58,7 @@ Name: "{autoprograms}\Built-in Compress"; Filename: "{app}\bic-gui.exe"
 ; Cleanup previous registration, then trust the signer and install the menu.
 ; Trust is gated by consent; install-menu always runs so a declined consent
 ; falls back to the legacy registry menu (keeping the product usable).
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1"" -InstallDir ""{app}"" -PackageName BuiltInCompress -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Removing previous Built-in Compress registration"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1"" -InstallDir ""{app}"" -PackageName BuiltInCompress -ExpectedSignerFile ""{app}\expected-signer.txt"" -NoExplorerRestart"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Removing previous Built-in Compress registration"
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-package-signer.ps1"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting package signing certificate"; Check: TrustConsent
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1"" -InstallDir ""{app}"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing Built-in Compress menu"
 
