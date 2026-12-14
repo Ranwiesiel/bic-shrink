@@ -239,6 +239,289 @@ pub fn run_release_version(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Committed signer identity, independent of CWD.
+pub fn expected_signer_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask has a workspace parent")
+        .join("integrations/windows/expected-signer.txt")
+}
+
+/// Committed changelog, independent of CWD.
+pub fn changelog_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask has a workspace parent")
+        .join("CHANGELOG.md")
+}
+
+/// Compare the Cargo package version against the installer include and an
+/// optional release tag. Returns one human-readable error per mismatch, each
+/// naming the surface that disagreed.
+pub fn check_versions(cargo: &str, iss: &str, tag: Option<&str>) -> Vec<String> {
+    let mut errors = Vec::new();
+    if cargo != iss {
+        errors.push(format!(
+            "version mismatch: Cargo.toml has {cargo} but version.iss has {iss}"
+        ));
+    }
+    if let Some(tag) = tag {
+        let tag_version = tag.strip_prefix('v').unwrap_or(tag);
+        if cargo != tag_version {
+            errors.push(format!(
+                "version mismatch: tag {tag} does not match Cargo.toml version {cargo}"
+            ));
+        }
+    }
+    errors
+}
+
+/// Scan text for dev/stale artifact tokens that must never ship.
+pub fn scan_text_for_forbidden(text: &str) -> Vec<String> {
+    const FORBIDDEN: &[&str] = &["0.1.0", "dev1", "trust-dev-cert", "d6f197f4"];
+    FORBIDDEN
+        .iter()
+        .filter(|needle| text.contains(*needle))
+        .map(|needle| format!("forbidden artifact token: {needle}"))
+        .collect()
+}
+
+/// Extract the body of a `## [X.Y.Z]` changelog section for `tag` (`v` prefix
+/// optional). Returns the trimmed body (with a trailing newline) or `None` when
+/// the section is absent.
+pub fn changelog_extract(text: &str, tag: &str) -> Option<String> {
+    let version = tag.strip_prefix('v').unwrap_or(tag);
+    let header = format!("## [{version}]");
+    let mut lines = text.lines();
+    let mut found = false;
+    for line in lines.by_ref() {
+        if line.starts_with(&header) {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return None;
+    }
+    let mut body = String::new();
+    for line in lines {
+        if line.starts_with("## [") {
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        Some(String::new())
+    } else {
+        Some(format!("{trimmed}\n"))
+    }
+}
+
+/// Parse `#define AppVersion "X.Y.Z"` from a version.iss file.
+pub fn parse_version_iss_value(text: &str) -> Result<String, String> {
+    const PREFIX: &str = "#define AppVersion \"";
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix(PREFIX) {
+            let value = rest
+                .strip_suffix('"')
+                .ok_or_else(|| "version.iss AppVersion value is not quoted".to_owned())?;
+            if value.is_empty() {
+                return Err("version.iss AppVersion value is empty".to_owned());
+            }
+            return Ok(value.to_owned());
+        }
+    }
+    Err("version.iss is missing `#define AppVersion \"...\"`".to_owned())
+}
+
+/// Parse the `subject=...` line from the expected-signer file.
+pub fn parse_expected_signer_subject(text: &str) -> Result<String, String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("subject=") {
+            let value = value.trim();
+            if value.is_empty() {
+                return Err("expected-signer.txt subject is empty".to_owned());
+            }
+            return Ok(value.to_owned());
+        }
+    }
+    Err("expected-signer.txt is missing a subject= line".to_owned())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReleaseCheckArgs {
+    pub tag: Option<String>,
+    pub staged: Option<PathBuf>,
+    pub consistency_only: bool,
+}
+
+/// Strict parsing for `release-check`.
+pub fn parse_release_check_args(args: &[String]) -> Result<ReleaseCheckArgs, String> {
+    let mut tag = None;
+    let mut staged = None;
+    let mut consistency_only = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--consistency-only" => {
+                if consistency_only {
+                    return Err("duplicate --consistency-only".to_owned());
+                }
+                consistency_only = true;
+            }
+            "--tag" => {
+                if tag.is_some() {
+                    return Err("duplicate --tag".to_owned());
+                }
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "--tag expects a value".to_owned())?;
+                if value.starts_with("--") {
+                    return Err(format!("--tag expects a value, got flag `{value}`"));
+                }
+                tag = Some(value.clone());
+            }
+            "--staged" => {
+                if staged.is_some() {
+                    return Err("duplicate --staged".to_owned());
+                }
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| "--staged expects a value".to_owned())?;
+                if value.starts_with("--") {
+                    return Err(format!("--staged expects a value, got flag `{value}`"));
+                }
+                staged = Some(PathBuf::from(value));
+            }
+            other => {
+                return Err(format!(
+                    "unexpected argument or flag `{other}`; expected --tag TAG, --staged DIR, or --consistency-only"
+                ));
+            }
+        }
+        i += 1;
+    }
+    Ok(ReleaseCheckArgs {
+        tag,
+        staged,
+        consistency_only,
+    })
+}
+
+fn scan_staged_dir(dir: &Path) -> Result<Vec<String>, String> {
+    let mut hits = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let entries = fs::read_dir(&current)
+            .map_err(|err| format!("cannot read staged directory {}: {err}", current.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| format!("cannot read staged entry: {err}"))?;
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|err| format!("cannot stat {}: {err}", path.display()))?;
+            if file_type.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            // Scan the file name and, for text-like files, the contents.
+            let name = path.to_string_lossy();
+            for hit in scan_text_for_forbidden(&name) {
+                hits.push(format!("{}: {hit}", path.display()));
+            }
+            // Read as bytes; scan lossy UTF-8 text for tokens. Binary files that
+            // don't contain the tokens as UTF-8 won't match, but our staged
+            // manifests/configs are text and names are always scanned.
+            if let Ok(bytes) = fs::read(&path) {
+                let text = String::from_utf8_lossy(&bytes);
+                for hit in scan_text_for_forbidden(&text) {
+                    let msg = format!("{}: {hit}", path.display());
+                    if !hits.contains(&msg) {
+                        hits.push(msg);
+                    }
+                }
+            }
+        }
+    }
+    hits.sort();
+    Ok(hits)
+}
+
+pub fn run_release_check(args: &[String]) -> Result<(), String> {
+    let args = parse_release_check_args(args)?;
+    let mut errors = Vec::new();
+
+    let iss_text = fs::read_to_string(version_iss_path())
+        .map_err(|err| format!("cannot read version.iss: {err}"))?;
+    let iss_version = parse_version_iss_value(&iss_text)?;
+    errors.extend(check_versions(
+        package_version(),
+        &iss_version,
+        args.tag.as_deref(),
+    ));
+
+    let signer_text = fs::read_to_string(expected_signer_path())
+        .map_err(|err| format!("cannot read expected-signer.txt: {err}"))?;
+    match parse_expected_signer_subject(&signer_text) {
+        Ok(subject) if subject == "CN=Ronggo" => {}
+        Ok(subject) => errors.push(format!(
+            "signer mismatch: expected-signer.txt subject is {subject}, expected CN=Ronggo"
+        )),
+        Err(err) => errors.push(err),
+    }
+
+    if let Some(staged) = args.staged.as_ref() {
+        if !args.consistency_only {
+            if !staged.is_dir() {
+                errors.push(format!(
+                    "staged directory does not exist: {}",
+                    staged.display()
+                ));
+            } else {
+                errors.extend(scan_staged_dir(staged)?);
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        println!("release-check: ok");
+        Ok(())
+    } else {
+        for err in &errors {
+            eprintln!("release-check: {err}");
+        }
+        Err(format!("release-check: {} error(s)", errors.len()))
+    }
+}
+
+pub fn run_changelog_extract(args: &[String]) -> Result<(), String> {
+    let tag = args
+        .first()
+        .ok_or_else(|| "changelog-extract expects a tag argument (e.g. v1.0.0)".to_owned())?;
+    if args.len() != 1 {
+        return Err("changelog-extract expects exactly one tag argument".to_owned());
+    }
+    let path = changelog_path();
+    let text = fs::read_to_string(&path)
+        .map_err(|err| format!("cannot read CHANGELOG.md at {}: {err}", path.display()))?;
+    match changelog_extract(&text, tag) {
+        Some(body) => {
+            print!("{body}");
+            Ok(())
+        }
+        None => Err(format!("changelog section not found for tag {tag}")),
+    }
+}
+
 /// Win32 side-by-side identity resource embedded in `bic-gui.exe` as
 /// resource 1 / RT_MANIFEST. This is deliberately NOT an Appx `<Package>`
 /// manifest: `stamp-manifest` produces the package identity, this command
@@ -480,6 +763,12 @@ fn print_help() {
     println!("      --application ID  Application Id (default {APP_ID})");
     println!("    release-version     Write the installer version include from Cargo.toml");
     println!("      --out PATH        Destination .iss file (default integrations/windows/installer/version.iss)");
+    println!("    release-check       Verify release version/identity/artifact consistency");
+    println!("      --tag TAG         Expected release tag (e.g. v1.0.0)");
+    println!("      --staged DIR      Scan staged release artifacts for dev/forbidden tokens");
+    println!("      --consistency-only  Skip staged scan (version + signer checks only)");
+    println!("    changelog-extract   Print the changelog section for a release tag");
+    println!("      TAG               Release tag (e.g. v1.0.0)");
     println!("    --help              Print this help");
 }
 
@@ -745,6 +1034,18 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        Some("release-check") => {
+            if let Err(err) = run_release_check(&args[1..]) {
+                eprintln!("{err}");
+                std::process::exit(2);
+            }
+        }
+        Some("changelog-extract") => {
+            if let Err(err) = run_changelog_extract(&args[1..]) {
+                eprintln!("changelog-extract: {err}");
+                std::process::exit(2);
+            }
+        }
         Some("--help") | Some("-h") | None => print_help(),
         Some(other) => {
             eprintln!("unknown command: `{other}`");
@@ -848,12 +1149,17 @@ mod tests {
             "d6f197f4-302b-4bda-9c9b-bd6300c919d3",
             "bic-win-shell-dev.dll",
             "Verb Id=\"bicRoot\" Clsid=\"d6f197f4-302b-4bda-9c9b-bd6300c919d3\"",
+            "ProcessorArchitecture=\"x64\"",
         ] {
             assert!(
                 stamped.contains(expected),
                 "stamped manifest is missing {expected}"
             );
         }
+        assert!(
+            !stamped.contains("neutral"),
+            "stamped manifest must not contain neutral architecture"
+        );
     }
 
     #[test]
@@ -984,5 +1290,32 @@ mod tests {
             "CN=Y".into(),
         ])
         .is_err());
+    }
+
+    #[test]
+    fn release_check_rejects_tag_mismatch() {
+        let errs = check_versions("1.0.0", "1.0.0", Some("v1.1.0"));
+        assert!(errs.iter().any(|e| e.contains("tag")));
+    }
+
+    #[test]
+    fn release_check_rejects_stale_installer_version() {
+        let errs = check_versions("1.0.0", "0.1.0", None);
+        assert!(errs.iter().any(|e| e.contains("version.iss")));
+    }
+
+    #[test]
+    fn staged_scan_flags_dev_artifacts() {
+        let hits = scan_text_for_forbidden("bic-win-shell-0.1.0-dev1.dll");
+        assert!(hits.iter().any(|h| h.contains("0.1.0")));
+    }
+
+    #[test]
+    fn changelog_extract_returns_the_tagged_section() {
+        let text = "## [1.0.0] - 2026-12-14\n\n- one\n\n## [0.9.0]\n\n- old\n";
+        assert_eq!(
+            changelog_extract(text, "v1.0.0").as_deref(),
+            Some("- one\n")
+        );
     }
 }
