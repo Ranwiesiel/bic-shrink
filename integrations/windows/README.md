@@ -31,18 +31,32 @@ $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 **MSVC is unsupported in 1.0.** `crates/bic-gui/build.rs` emits PE resources for
 the GNU toolchain; MSVC/`rc.exe` support is a follow-up item.
 
-## Build
+## Stamp the GUI identity (before build)
 
-Set `BIC_APP_MANIFEST` before building `bic-gui` when you need the GUI's
-embedded Win32 side-by-side identity to match the stamped package identity
-(`crates/bic-gui/build.rs` reads it at build time). For a release build, point
-it at the stamped identity resource produced by `cargo xtask stamp-msix-identity`
-(see below); keep that file outside `staging\`.
+`crates/bic-gui/build.rs` embeds the Win32 side-by-side MSIX identity resource
+at **build time** (it panics if `BIC_APP_MANIFEST` points to a missing path).
+Stamp the identity first, then build. Use an absolute path for
+`BIC_APP_MANIFEST` because `build.rs` resolves a relative path against the
+`crates/bic-gui` package directory, not the repo root.
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
-$env:BIC_APP_MANIFEST = '.\integrations\windows\identity\app.manifest'  # optional; use the stamped release identity for release builds
+New-Item -ItemType Directory -Force .\integrations\windows\identity | Out-Null
+cargo xtask stamp-msix-identity --publisher 'CN=Ronggo' --out .\integrations\windows\identity\app.manifest
+$env:BIC_APP_MANIFEST = (Join-Path (Get-Location) 'integrations\windows\identity\app.manifest')
+```
+
+Keep the generated identity file outside `staging\` so MakeAppx does not pack
+it. (The committed `integrations/windows/app.manifest` is the default dev
+identity; for a release build use the stamped output above.)
+
+## Build
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+$env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
+# $env:BIC_APP_MANIFEST must already point at the stamped identity (see above).
 cargo build --release -p bic-gui -p bic-cli -p bic-win-shell
 ```
 
@@ -86,24 +100,24 @@ Commit `expected-signer.txt`. Keep the PFX and its password outside the repo
 (GitHub Actions secrets `BIC_PFX_BASE64` / `BIC_PFX_PASSWORD` and an offline
 backup). See `SECURITY.md` for custody and compromise guidance.
 
-## Stamp manifests and identity
+## Stamp the Appx manifest (for packaging)
 
-Stamp the Appx manifest (package identity) and the GUI Win32 side-by-side
-identity resource from the same publisher value:
+Stamp the Appx package identity manifest used by `MakeAppx` (this is separate
+from the GUI identity resource, which was stamped before the build):
 
 ```powershell
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
 cargo xtask stamp-manifest --mode release --out .\integrations\windows\staging\AppxManifest.xml --publisher 'CN=Ronggo'
-cargo xtask stamp-msix-identity --publisher 'CN=Ronggo' --out .\integrations\windows\identity\app.manifest
 ```
 
 These are **different manifests** and must not be confused:
 
 - `stamp-manifest` emits the `<Package>` Appx identity used by `MakeAppx`. It is
   **not** a valid GUI identity resource.
-- `stamp-msix-identity` emits the `<assembly><msix>` Win32 side-by-side resource
-  consumed by `crates/bic-gui/build.rs` via `BIC_APP_MANIFEST`.
+- `stamp-msix-identity` (already run before build) emits the `<assembly><msix>`
+  Win32 side-by-side resource consumed by `crates/bic-gui/build.rs` via
+  `BIC_APP_MANIFEST`.
 
 Keep the GUI identity resource outside `staging\` so MakeAppx does not pack it.
 The `msix` attributes must match `Identity/@Publisher`, `Identity/@Name`, and
