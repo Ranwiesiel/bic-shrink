@@ -1,6 +1,7 @@
 //! Command-line invocation forms for the GUI.
 //!
-//! Three shapes are accepted:
+//! Accepted shapes:
+//!   * no arguments              — open the Custom drop window with no pre-loaded paths
 //!   * `--request <file>`        — a UTF-8 JSON `bic_ipc::Request`
 //!   * `--preset <target> -- <paths...>` — a parsed target plus drop paths
 //!   * `<paths...>`              — bare drop paths (Custom mode)
@@ -32,12 +33,17 @@ pub enum Launch {
 
 /// Parse the process arguments (without the program name).
 ///
-/// Unknown flags and empty input are errors. The caller turns any error into
-/// exit code 2 *before* creating a Slint component, so a malformed request
-/// never opens a window.
+/// No arguments opens the Custom drop window with nothing pre-loaded. Unknown
+/// flags and malformed `--request`/`--preset` forms are errors. The caller
+/// turns any error into exit code 2 *before* creating a Slint component, so a
+/// malformed request never opens a window.
 pub fn parse(args: &[OsString]) -> anyhow::Result<Launch> {
     if args.is_empty() {
-        bail!("no arguments: expected --request <file>, --preset <target> -- <paths...>, or <paths...>");
+        return Ok(Launch::Custom {
+            paths: Vec::new(),
+            target: None,
+            allow_lower: false,
+        });
     }
 
     match args[0].to_string_lossy().as_ref() {
@@ -163,5 +169,21 @@ mod tests {
         std::fs::write(&file, serde_json::to_vec(&bad).unwrap()).unwrap();
         let args = [OsString::from("--request"), file.into_os_string()];
         assert!(parse(&args).is_err());
+    }
+
+    #[test]
+    fn empty_args_open_custom_with_no_paths() {
+        match parse(&[]).unwrap() {
+            Launch::Custom {
+                paths,
+                target,
+                allow_lower,
+            } => {
+                assert!(paths.is_empty());
+                assert_eq!(target, None);
+                assert!(!allow_lower);
+            }
+            other => panic!("expected Custom, got {other:?}"),
+        }
     }
 }

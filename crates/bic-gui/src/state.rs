@@ -648,4 +648,18 @@ mod tests {
         });
         assert!(!initial_view(&launch).custom_visible);
     }
+
+    #[test]
+    fn empty_args_launch_opens_interactive_custom_window() {
+        let launch = Launch::Custom {
+            paths: Vec::new(),
+            target: None,
+            allow_lower: false,
+        };
+        let view = initial_view(&launch);
+        assert!(view.custom_visible);
+        assert!(view.interactive);
+        assert!(view.files.is_empty());
+        assert!(view.selected_name.is_none());
+    }
 }

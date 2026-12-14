@@ -848,6 +848,9 @@ fn main() {
         let Some(app) = compress_app.upgrade() else {
             return;
         };
+        if compress_paths.borrow().is_empty() {
+            return;
+        }
         let raw_value: String = app.get_target_text().into();
         let unit: String = app.get_unit_text().into();
         // A plain number is interpreted in the selected decimal unit; a value
