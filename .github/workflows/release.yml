@@ -1,12 +1,9 @@
-﻿name: release
+name: release
 
 on:
   push:
     tags:
       - 'v*'
-
-permissions:
-  contents: write
 
 jobs:
   build-windows:
@@ -20,16 +17,19 @@ jobs:
 
       - name: Install Windows build tools
         run: |
+          $ErrorActionPreference = 'Stop'
           choco install mingw nasm cmake innosetup -y
 
       - name: Install Rust toolchain
         run: |
+          $ErrorActionPreference = 'Stop'
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
           rustup target add wasm32-unknown-unknown --toolchain stable-x86_64-pc-windows-gnu
           rustup default stable-x86_64-pc-windows-gnu
 
       - name: Configure toolchain env
         run: |
+          $ErrorActionPreference = 'Stop'
           $mingwBin = "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin"
           if (-not (Test-Path (Join-Path $mingwBin "windres.exe"))) {
             $windresCmd = Get-Command windres.exe -ErrorAction SilentlyContinue
@@ -50,20 +50,31 @@ jobs:
           workspaces: |
             . -> target
 
+      - name: Sync installer version
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo xtask release-version
+
       - name: Version guard
-        run: cargo xtask release-check --tag $env:GITHUB_REF_NAME
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo xtask release-check --tag $env:GITHUB_REF_NAME
 
       - name: Stamp MSIX identity
         run: |
+          $ErrorActionPreference = 'Stop'
           $identity = Join-Path $env:RUNNER_TEMP "identity.manifest"
           cargo xtask stamp-msix-identity --publisher "CN=Ronggo" --out $identity
           "BIC_APP_MANIFEST=$identity" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build release binaries
-        run: cargo build --release --locked
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --locked
 
       - name: Stage Windows package
         run: |
+          $ErrorActionPreference = 'Stop'
           $staging = Join-Path $PWD "integrations/windows/staging"
           $output = Join-Path $PWD "integrations/windows/output"
           New-Item -ItemType Directory -Force -Path $staging | Out-Null
@@ -93,12 +104,14 @@ jobs:
         env:
           BIC_PFX_BASE64: ${{ secrets.BIC_PFX_BASE64 }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $pfx = Join-Path $env:RUNNER_TEMP "bic-release.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:BIC_PFX_BASE64))
           "BIC_PFX_PATH=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Locate SignTool
+      - name: Locate SDK signing tools
         run: |
+          $ErrorActionPreference = 'Stop'
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           if (-not $signtool) {
@@ -108,10 +121,20 @@ jobs:
           if (-not $signtool) { throw "signtool.exe not found" }
           "BIC_SIGNTOOL=$signtool" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makeappx) {
+            $cmd = Get-Command makeappx.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $makeappx = $cmd.Source }
+          }
+          if (-not $makeappx) { throw "makeappx.exe not found" }
+          "BIC_MAKEAPPX=$makeappx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Sign executable binaries
         env:
           BIC_PFX_PASSWORD: ${{ secrets.BIC_PFX_PASSWORD }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $staging = Join-Path $PWD "integrations/windows/staging"
           foreach ($name in @("bic-gui.exe","bic.exe","bic_win_shell.dll","bic-win-shell.dll")) {
             $path = Join-Path $staging $name
@@ -123,6 +146,7 @@ jobs:
         env:
           BIC_PFX_PASSWORD: ${{ secrets.BIC_PFX_PASSWORD }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $staging = Join-Path $PWD "integrations/windows/staging"
           $output = Join-Path $PWD "integrations/windows/output/BuiltInCompress.msix"
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "integrations/windows/sign.ps1" `
@@ -130,11 +154,14 @@ jobs:
             -PfxPath $env:BIC_PFX_PATH `
             -PasswordEnvVar BIC_PFX_PASSWORD `
             -SourceDir $staging `
-            -Output $output
+            -Output $output `
+            -MakeAppxPath $env:BIC_MAKEAPPX `
+            -SignToolPath $env:BIC_SIGNTOOL
           if ($LASTEXITCODE -ne 0) { throw "sign.ps1 failed" }
 
       - name: Build installer
         run: |
+          $ErrorActionPreference = 'Stop'
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -148,16 +175,19 @@ jobs:
         env:
           BIC_PFX_PASSWORD: ${{ secrets.BIC_PFX_PASSWORD }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $installer = Join-Path $PWD "integrations/windows/output/BuiltInCompress-setup.exe"
           & $env:BIC_SIGNTOOL sign /fd SHA256 /a /f $env:BIC_PFX_PATH /p $env:BIC_PFX_PASSWORD $installer
           if ($LASTEXITCODE -ne 0) { throw "signtool failed for installer" }
 
       - name: Verify staged release artifacts
         run: |
+          $ErrorActionPreference = 'Stop'
           cargo xtask release-check --tag $env:GITHUB_REF_NAME --staged (Join-Path $PWD "integrations/windows/staging")
 
       - name: Build portable ZIP
         run: |
+          $ErrorActionPreference = 'Stop'
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
           $dist = Join-Path $env:RUNNER_TEMP "portable"
           $root = Join-Path $dist "built-in-compress-$ver-windows-x64"
@@ -173,6 +203,7 @@ jobs:
 
       - name: Collect release artifacts
         run: |
+          $ErrorActionPreference = 'Stop'
           $ver = $env:GITHUB_REF_NAME.TrimStart('v')
           $out = Join-Path $PWD "release-artifacts"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -240,9 +271,9 @@ jobs:
           cd packaging/arch
           sed -i "s/^pkgver=.*/pkgver=${VER}/" PKGBUILD
           curl -L -o "built-in-compress-${VER}.tar.gz" "https://github.com/Ranwiesiel/bic-shrink/archive/refs/tags/v${VER}.tar.gz"
-          updpkgsums
           useradd -m builder || true
           chown -R builder:builder .
+          runuser -u builder -- updpkgsums
           runuser -u builder -- makepkg --printsrcinfo > .SRCINFO
           namcap PKGBUILD
 
@@ -259,10 +290,13 @@ jobs:
         with:
           name: arch-release
           path: release-artifacts/*
+          include-hidden-files: true
 
   publish:
     runs-on: ubuntu-latest
     needs: [build-windows, build-arch]
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash
@@ -297,7 +331,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd release-artifacts
-          sha256sum * > SHA256SUMS
+          find . -maxdepth 1 -type f -not -name 'SHA256SUMS' -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create GitHub Release
@@ -313,4 +347,3 @@ jobs:
             release-artifacts/.SRCINFO
             release-artifacts/SHA256SUMS
           fail_on_unmatched_files: true
-

@@ -1,9 +1,12 @@
-﻿name: ci
+name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   verify-windows:
@@ -14,11 +17,14 @@ jobs:
 
       - name: Install Windows build tools
         shell: pwsh
-        run: choco install mingw nasm cmake -y
+        run: |
+          $ErrorActionPreference = 'Stop'
+          choco install mingw nasm cmake -y
 
       - name: Install Rust toolchain
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy
           rustup target add wasm32-unknown-unknown --toolchain stable-x86_64-pc-windows-gnu
           rustup default stable-x86_64-pc-windows-gnu
@@ -26,6 +32,7 @@ jobs:
       - name: Configure toolchain env
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $mingwBin = "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin"
           if (-not (Test-Path (Join-Path $mingwBin "windres.exe"))) {
             $windresCmd = Get-Command windres.exe -ErrorAction SilentlyContinue
@@ -62,16 +69,22 @@ jobs:
         shell: pwsh
         run: cargo check -p bic-core --target wasm32-unknown-unknown
 
-      - name: Python tests
+      - name: Python test - DMS manifest
         shell: pwsh
-        run: |
-          python integrations/dms/bic-shrink/tests/check_manifest.py
-          python -m unittest discover -s integrations/dms/bic-shrink/tests -p "test_*.py"
-          python packaging/arch/tests/test_pkgbuild.py
+        run: python integrations/dms/bic-shrink/tests/check_manifest.py
+
+      - name: Python test - DMS unit tests
+        shell: pwsh
+        run: python -m unittest discover -s integrations/dms/bic-shrink/tests -p "test_*.py"
+
+      - name: Python test - Arch PKGBUILD
+        shell: pwsh
+        run: python packaging/arch/tests/test_pkgbuild.py
 
       - name: Windows integration tests
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $tests = Get-ChildItem integrations/windows/tests/*.test.ps1 | Sort-Object Name
           if (-not $tests) { throw "No Windows integration tests found" }
           foreach ($t in $tests) {
@@ -111,12 +124,17 @@ jobs:
         shell: bash
         run: cargo test -p bic-core -p bic-cli -p bic-ipc
 
-      - name: Python tests
+      - name: Python test - DMS manifest
         shell: bash
-        run: |
-          python integrations/dms/bic-shrink/tests/check_manifest.py
-          python -m unittest discover -s integrations/dms/bic-shrink/tests -p 'test_*.py'
-          python packaging/arch/tests/test_pkgbuild.py
+        run: python integrations/dms/bic-shrink/tests/check_manifest.py
+
+      - name: Python test - DMS unit tests
+        shell: bash
+        run: python -m unittest discover -s integrations/dms/bic-shrink/tests -p 'test_*.py'
+
+      - name: Python test - Arch PKGBUILD
+        shell: bash
+        run: python packaging/arch/tests/test_pkgbuild.py
 
       - name: Validate PKGBUILD metadata
         shell: bash
