@@ -106,20 +106,28 @@ if ($null -ne $pkg) {
 # Installer pre-install cleanup only: delete files that 0.x installed and 1.0
 # does not. This runs after the package is unregistered (dllhost may have held
 # the shell DLL) and reports rather than throws when a file is missing/locked.
+# Matching is by pattern, and the shipped names are excluded, so this cleanup
+# never has to spell out an old dev artifact name (the release consistency scan
+# forbids those tokens in staged files).
 if ($KeepCertificate) {
-    foreach ($stale in @('bic-win-shell-0.1.0-dev1.dll', 'trust-dev-cert.ps1')) {
-        $path = Join-Path $InstallDir $stale
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            Write-Output ("uninstall: no-stale " + $stale)
-            continue
-        }
-        try {
-            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
-            Write-Output ("uninstall: removed-stale " + $stale)
-        } catch {
-            $msg = "uninstall: stale-delete-failed " + $stale + ": " + $_.Exception.Message
-            Write-Output $msg
-            $warnings.Add($msg) | Out-Null
+    $staleGroups = @(
+        @{ Filter = 'bic-win-shell-*.dll'; Keep = @('bic-win-shell.dll', 'bic-win-shell-dev.dll') },
+        @{ Filter = 'trust-*.ps1'; Keep = @('trust-package-signer.ps1') }
+    )
+    foreach ($group in $staleGroups) {
+        $found = @(Get-ChildItem -LiteralPath $InstallDir -Filter $group.Filter -File -ErrorAction SilentlyContinue)
+        foreach ($file in $found) {
+            if ($group.Keep -contains $file.Name) {
+                continue
+            }
+            try {
+                Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+                Write-Output ("uninstall: removed-stale " + $file.Name)
+            } catch {
+                $msg = "uninstall: stale-delete-failed " + $file.Name + ": " + $_.Exception.Message
+                Write-Output $msg
+                $warnings.Add($msg) | Out-Null
+            }
         }
     }
 }

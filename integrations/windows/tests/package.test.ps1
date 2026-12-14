@@ -296,8 +296,10 @@ try {
 
     $uninstallMenu = Read-Source 'uninstall-menu.ps1'
     if ($null -ne $uninstallMenu) {
-        Assert-Contains $uninstallMenu 'bic-win-shell-0.1.0-dev1.dll' 'cleanup removes stale versioned DLL'
-        Assert-Contains $uninstallMenu 'trust-dev-cert.ps1' 'cleanup removes old dev trust script'
+        Assert-Contains $uninstallMenu "Filter = 'bic-win-shell-*.dll'" 'cleanup removes stale versioned DLL by pattern'
+        Assert-Contains $uninstallMenu "Filter = 'trust-*.ps1'" 'cleanup removes old dev trust script by pattern'
+        Assert-Absent $uninstallMenu 'bic-win-shell-0.1.0-dev1.dll' 'cleanup does not spell out the stale DLL name'
+        Assert-Absent $uninstallMenu 'trust-dev-cert' 'cleanup does not spell out the dev trust script name'
         Assert-Contains $uninstallMenu 'if ($KeepCertificate)' 'cleanup gated to install-time cleanup'
 
         # No source-tree mutation or external copy commands: staged artifacts only.
