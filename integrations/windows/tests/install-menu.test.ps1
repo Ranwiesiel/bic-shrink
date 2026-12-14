@@ -131,12 +131,11 @@ try {
         if ($r4.ExitCode -eq 0) { Add-Failure "FAIL [install missing signer exit]: expected non-zero, got 0. Output:`n$($r4.Output)" }
         Assert-Contains $r4.Output 'expected-signer' 'install missing signer names file'
 
-        # Case 5: neither script contains trust-dev-cert.
-        foreach ($s in @($installScript, $uninstallScript)) {
-            $text = [System.IO.File]::ReadAllText($s)
-            if ($text.IndexOf('trust-dev-cert', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                Add-Failure "FAIL [no trust-dev-cert]: $(Split-Path -Leaf $s) contains 'trust-dev-cert'"
-            }
+        # Case 5: install-menu.ps1 never trusts a dev certificate. (uninstall-menu.ps1
+        # only names trust-dev-cert.ps1 to delete the 0.x leftover.)
+        $installText = [System.IO.File]::ReadAllText($installScript)
+        if ($installText.IndexOf('trust-dev-cert', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            Add-Failure "FAIL [no trust-dev-cert]: install-menu.ps1 contains 'trust-dev-cert'"
         }
     }
 } catch {

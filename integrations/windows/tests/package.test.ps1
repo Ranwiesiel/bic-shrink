@@ -275,16 +275,30 @@ try {
         Assert-Contains $iss 'DestName: bic-win-shell.dll' 'installer version-free release DLL DestName'
         Assert-Contains $iss 'DestName: bic-win-shell-dev.dll' 'installer version-free dev DLL DestName'
         Assert-Absent $iss 'Source: {#Staging}\bic-win-shell-0.1.0-dev1.dll' 'installer stale versioned DLL name'
-        Assert-Contains $iss 'Type: files; Name: "{app}\bic-win-shell-0.1.0-dev1.dll"' 'installer deletes stale versioned DLL'
+        # 0.x leftovers are deleted by the post-unregister cleanup in
+        # uninstall-menu.ps1, not by [InstallDelete] during the file copy.
+        Assert-Absent $iss '[InstallDelete]' 'installer no early file delete'
         Assert-Contains $iss 'DestName:' 'installer staged copy-rename'
         Assert-Contains $iss 'AppxManifest.xml' 'installer staged manifest'
         Assert-Contains $iss '{#PackageDir}\BuiltInCompress.msix' 'installer signed package from sibling output'
         # Manifest references Assets\... with a backslash: preserve exact casing.
         Assert-Contains $iss 'Assets\' 'installer Assets directory casing'
         Assert-Absent $iss 'assets\' 'installer lowercase assets path'
-        Assert-Absent $iss '-File ""{app}\trust-dev-cert.ps1""' 'installer no trust-dev-cert invocation'
-        Assert-Contains $iss 'Type: files; Name: "{app}\trust-dev-cert.ps1"' 'installer deletes old dev trust script'
-        Assert-Contains $iss '-KeepCertificate' 'installer cleanup keeps certificate'
+        Assert-Absent $iss 'trust-dev-cert' 'installer no trust-dev-cert'
+        Assert-Contains $iss '-NoExplorerRestart -KeepCertificate' 'installer cleanup keeps certificate and skips explorer restart'
+        # Silent installs run install-menu.ps1 with -Quiet; interactive ones
+        # keep the visible fallback dialog.
+        Assert-Contains $iss 'StatusMsg: "Installing Built-in Compress menu"; Check: IsSilentInstall' 'installer silent install path'
+        Assert-Contains $iss '-ExpectedSignerFile ""{app}\expected-signer.txt"" -Quiet"; WorkingDir: "{app}"; Flags: runhidden' 'installer silent install passes -Quiet'
+        Assert-Contains $iss 'StatusMsg: "Installing Built-in Compress menu"; Check: IsInteractiveInstall' 'installer interactive install path'
+        Assert-Contains $iss 'Result := WizardSilent();' 'installer silent detection'
+    }
+
+    $uninstallMenu = Read-Source 'uninstall-menu.ps1'
+    if ($null -ne $uninstallMenu) {
+        Assert-Contains $uninstallMenu 'bic-win-shell-0.1.0-dev1.dll' 'cleanup removes stale versioned DLL'
+        Assert-Contains $uninstallMenu 'trust-dev-cert.ps1' 'cleanup removes old dev trust script'
+        Assert-Contains $uninstallMenu 'if ($KeepCertificate)' 'cleanup gated to install-time cleanup'
 
         # No source-tree mutation or external copy commands: staged artifacts only.
         foreach ($forbidden in @('robocopy', 'xcopy', 'Copy-Item', 'Set-Content', 'Set-Item', 'Move-Item', 'Rename-Item', 'reg add')) {

@@ -18,7 +18,10 @@ param(
 
     [switch]$Preview,
     [switch]$NoExplorerRestart,
-    [switch]$SimulateRegistrationFailure
+    [switch]$SimulateRegistrationFailure,
+    # Silent installer runs: log the fallback explanation instead of showing
+    # a modal dialog that nobody can dismiss.
+    [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -155,8 +158,9 @@ if (-not $registered) {
     }
     $mode = 'legacy'
 
-    # The installer runs this script with runhidden, so stdout is not visible:
-    # explain the fallback in a dialog the user can actually see.
+    # The interactive installer runs this script with runhidden, so stdout is
+    # not visible: explain the fallback in a dialog the user can actually see.
+    # A silent install has nobody to dismiss it, so it logs instead.
     $detail = if ($registrationError) {
         $registrationError
     } elseif ($SimulateRegistrationFailure) {
@@ -164,15 +168,20 @@ if (-not $registered) {
     } else {
         'registration failed'
     }
-    try {
-        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-        [void][System.Windows.Forms.MessageBox]::Show(
-            ("The modern Built-in Compress menu could not be registered, so the legacy menu was installed instead.`n`nYou will find it under 'Show more options' (Shift+F10 or right-click > Show more options).`n`nDetails: " + $detail),
-            'Built-in Compress',
-            [System.Windows.Forms.MessageBoxButtons]::OK,
-            [System.Windows.Forms.MessageBoxIcon]::Information)
-    } catch {
-        Write-Output ("install: legacy-fallback message failed: " + $_.Exception.Message)
+    $explanation = "The modern Built-in Compress menu could not be registered, so the legacy menu was installed instead. You will find it under 'Show more options' (Shift+F10 or right-click > Show more options). Details: $detail"
+    if ($Quiet) {
+        Write-Output ("install: legacy-fallback - " + $explanation)
+    } else {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+            [void][System.Windows.Forms.MessageBox]::Show(
+                $explanation,
+                'Built-in Compress',
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Information)
+        } catch {
+            Write-Output ("install: legacy-fallback message failed: " + $_.Exception.Message)
+        }
     }
 }
 

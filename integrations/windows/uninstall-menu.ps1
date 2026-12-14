@@ -103,6 +103,27 @@ if ($null -ne $pkg) {
     Write-Output ("uninstall: no-package (" + $PackageName + ")")
 }
 
+# Installer pre-install cleanup only: delete files that 0.x installed and 1.0
+# does not. This runs after the package is unregistered (dllhost may have held
+# the shell DLL) and reports rather than throws when a file is missing/locked.
+if ($KeepCertificate) {
+    foreach ($stale in @('bic-win-shell-0.1.0-dev1.dll', 'trust-dev-cert.ps1')) {
+        $path = Join-Path $InstallDir $stale
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            Write-Output ("uninstall: no-stale " + $stale)
+            continue
+        }
+        try {
+            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+            Write-Output ("uninstall: removed-stale " + $stale)
+        } catch {
+            $msg = "uninstall: stale-delete-failed " + $stale + ": " + $_.Exception.Message
+            Write-Output $msg
+            $warnings.Add($msg) | Out-Null
+        }
+    }
+}
+
 # Remove legacy registry keys (unregister.ps1 handles absent keys cleanly).
 $unregisterLegacy = Join-Path $InstallDir 'unregister.ps1'
 if (Test-Path -LiteralPath $unregisterLegacy -PathType Leaf) {

@@ -182,8 +182,9 @@ never copies from or modifies a source file.
    clean the previous registration without dropping trust the user already
    granted (only a real uninstall removes the pinned certificate), then
    `install-menu.ps1 -InstallDir ... -Package ... -ExpectedSignerFile ...`.
-   Inno's `[InstallDelete]` also removes files that 0.x left in `{app}`
-   (`bic-win-shell-0.1.0-dev1.dll`, `trust-dev-cert.ps1`).
+   The same cleanup also removes files that 0.x left in `{app}`
+   (`bic-win-shell-0.1.0-dev1.dll`, `trust-dev-cert.ps1`) once the old package
+   is unregistered.
 5. `install-menu.ps1` registers the sparse package for the installing account.
    In the installer flow this is a reinstall (step 4 removes the previous
    registration first). When run standalone, `install-menu.ps1` upgrades in place
