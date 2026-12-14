@@ -4,7 +4,9 @@
 ; Build: iscc.exe installer\setup.iss  (iscc.exe is absent on this host, R13).
 #define AppName "Built-in Compress"
 #define AppId "BuiltInCompress"
-#define AppVersion "0.1.0"
+; AppVersion comes from Cargo.toml via `cargo xtask release-version`; do not
+; edit version.iss by hand.
+#include "version.iss"
 #define Staging "..\staging"
 ; sign.ps1 writes the signed package to a sibling of staging so MakeAppx cannot
 ; pack a previous run's .msix into the next one.
@@ -28,7 +30,6 @@ UninstallDisplayName={#AppName} (sparse package)
 ; Cargo emits bic_win_shell.dll, but the stamped manifest pins hyphenated names.
 ; Stage the copy-rename via DestName; this never touches a source file.
 Source: {#Staging}\bic-gui.exe; DestDir: {app}; Flags: ignoreversion
-Source: {#Staging}\bic_win_shell.dll; DestDir: {app}; DestName: bic-win-shell-0.1.0-dev1.dll; Flags: ignoreversion
 Source: {#Staging}\bic_win_shell.dll; DestDir: {app}; DestName: bic-win-shell.dll; Flags: ignoreversion
 Source: {#PackageDir}\BuiltInCompress.msix; DestDir: {app}; Flags: ignoreversion
 Source: {#Staging}\AppxManifest.xml; DestDir: {app}; Flags: ignoreversion

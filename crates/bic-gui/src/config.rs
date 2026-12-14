@@ -5,9 +5,6 @@
 //! `[ui] show_in_folder_after`. A missing or malformed file silently falls
 //! back to defaults.
 
-// The public surface is pinned by Task 6; Task 7/8 are the first consumers.
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 
 use bic_ipc::PolicyChoice;
@@ -24,6 +21,8 @@ const APP_SUBDIR: &str = "built-in-compress";
 pub struct Config {
     pub policy: PolicyChoice,
     pub last_custom_target: String,
+    // Reserved by design §8.4; read in a later release.
+    #[allow(dead_code)]
     pub show_in_folder_after: bool,
 }
 

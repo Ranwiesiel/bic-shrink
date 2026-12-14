@@ -134,8 +134,8 @@ try {
 
     Check-Text 'Identity/@Name' (Get-Attr $doc $ns '/ns:Package/ns:Identity' 'Name') 'BuiltInCompress'
     Check-Text 'Identity/@Publisher' (Get-Attr $doc $ns '/ns:Package/ns:Identity' 'Publisher') 'CN=Ronggo'
-    Check-Text 'Identity/@Version' (Get-Attr $doc $ns '/ns:Package/ns:Identity' 'Version') '0.1.0.0'
-    Check-Text 'Identity/@ProcessorArchitecture' (Get-Attr $doc $ns '/ns:Package/ns:Identity' 'ProcessorArchitecture') 'neutral'
+    Check-Text 'Identity/@Version' (Get-Attr $doc $ns '/ns:Package/ns:Identity' 'Version') '1.0.0.0'
+    Check-Text 'Identity/@ProcessorArchitecture' (Get-Attr $doc $ns '/ns:Package/ns:Identity' 'ProcessorArchitecture') 'x64'
 
     Check-Text 'uap10:AllowExternalContent' $doc.SelectSingleNode('/ns:Package/ns:Properties/uap10:AllowExternalContent', $ns).InnerText 'true'
     sparse_capabilities_present $doc $ns
@@ -152,7 +152,7 @@ try {
 
     $comXPath = "/ns:Package/ns:Applications/ns:Application/ns:Extensions/com:Extension[@Category='windows.comServer']/com:ComServer/com:SurrogateServer/com:Class"
     Check-Text 'com:Class/@Id' (Get-Attr $doc $ns $comXPath 'Id') 'd6f197f4-302b-4bda-9c9b-bd6300c919d3'
-    Check-Text 'com:Class/@Path' (Get-Attr $doc $ns $comXPath 'Path') 'bic-win-shell-0.1.0-dev1.dll'
+    Check-Text 'com:Class/@Path' (Get-Attr $doc $ns $comXPath 'Path') 'bic-win-shell-dev.dll'
     Check-Text 'com:Class/@ThreadingModel' (Get-Attr $doc $ns $comXPath 'ThreadingModel') 'STA'
 
     $appManifest = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..\app.manifest'))

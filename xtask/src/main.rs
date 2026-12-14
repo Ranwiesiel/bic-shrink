@@ -25,13 +25,51 @@ const RESULTS_PATH: &str = "docs/superpowers/2026-11-25-m1-cold-start-bench.md";
 /// generates a CLSID, so repeat registrations are reproducible.
 pub const PACKAGE_NAME: &str = "BuiltInCompress";
 pub const APP_ID: &str = "BuiltInCompress";
-pub const VERSION: &str = "0.1.0.0";
 pub const EXE: &str = "bic-gui.exe";
 pub const DEV_PUBLISHER: &str = "CN=Ronggo";
 pub const DEV_CLSID: &str = "d6f197f4-302b-4bda-9c9b-bd6300c919d3";
 pub const RELEASE_CLSID: &str = "cfe6cc55-6cc5-4b21-a486-57a490f1e122";
-pub const DEV_DLL: &str = "bic-win-shell-0.1.0-dev1.dll";
+pub const DEV_DLL: &str = "bic-win-shell-dev.dll";
 pub const RELEASE_DLL: &str = "bic-win-shell.dll";
+
+/// The release version, single-sourced from `Cargo.toml` at compile time.
+pub fn package_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// MSIX `Identity/@Version`: four numeric parts. Cargo's three-part version is
+/// padded with a trailing zero; anything else is refused rather than guessed.
+pub fn msix_version(package: &str) -> Option<String> {
+    let parts: Vec<&str> = package.split('.').collect();
+    if parts.len() != 3 && parts.len() != 4 {
+        return None;
+    }
+    let all_numeric = parts
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+    if !all_numeric {
+        return None;
+    }
+    let mut padded = parts;
+    if padded.len() == 3 {
+        padded.push("0");
+    }
+    Some(padded.join("."))
+}
+
+/// Inno Setup has no notion of `Cargo.toml`; `version.iss` carries the package
+/// version across as a preprocessor define.
+pub fn render_version_iss(package: &str) -> String {
+    format!("#define AppVersion \"{package}\"\n")
+}
+
+/// Committed installer version include, independent of CWD.
+pub fn version_iss_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask has a workspace parent")
+        .join("integrations/windows/installer/version.iss")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StampMode {
@@ -118,10 +156,13 @@ pub fn stamp_manifest(template: &str, args: &StampArgs) -> Result<String, String
         StampMode::Dev => (DEV_CLSID, DEV_DLL),
         StampMode::Release => (RELEASE_CLSID, RELEASE_DLL),
     };
+    let package = package_version();
+    let version = msix_version(package)
+        .ok_or_else(|| format!("Cargo version `{package}` is not a valid MSIX version"))?;
     let mut stamped = template.to_owned();
     for (token, value) in [
         ("@PUBLISHER@", args.publisher.as_str()),
-        ("@VERSION@", VERSION),
+        ("@VERSION@", version.as_str()),
         ("@APP_ID@", APP_ID),
         ("@CLSID@", clsid),
         ("@DLL@", dll),
@@ -156,6 +197,45 @@ pub fn run_stamp(args: &[String]) -> Result<(), String> {
     fs::write(&args.out, stamped)
         .map_err(|err| format!("cannot write {}: {err}", args.out.display()))?;
     println!("stamp-manifest: wrote {}", args.out.display());
+    Ok(())
+}
+
+/// Strict parsing: `--out PATH` only, defaulting to the committed include.
+pub fn parse_release_version_args(args: &[String]) -> Result<PathBuf, String> {
+    let mut out = None;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        if flag != "--out" {
+            return Err(format!(
+                "unexpected argument or flag `{flag}`; expected --out PATH"
+            ));
+        }
+        if out.is_some() {
+            return Err("duplicate --out".to_owned());
+        }
+        i += 1;
+        let value = args
+            .get(i)
+            .ok_or_else(|| "--out expects a value".to_owned())?;
+        if value.starts_with("--") {
+            return Err(format!("--out expects a value, got flag `{value}`"));
+        }
+        out = Some(PathBuf::from(value));
+        i += 1;
+    }
+    Ok(out.unwrap_or_else(version_iss_path))
+}
+
+pub fn run_release_version(args: &[String]) -> Result<(), String> {
+    let out = parse_release_version_args(args)?;
+    if let Some(parent) = out.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create output directory {}: {err}", parent.display()))?;
+    }
+    fs::write(&out, render_version_iss(package_version()))
+        .map_err(|err| format!("cannot write {}: {err}", out.display()))?;
+    println!("release-version: wrote {}", out.display());
     Ok(())
 }
 
@@ -398,6 +478,8 @@ fn print_help() {
     println!("      --publisher SUB   Release certificate Subject (required)");
     println!("      --package NAME    Package name (default {PACKAGE_NAME})");
     println!("      --application ID  Application Id (default {APP_ID})");
+    println!("    release-version     Write the installer version include from Cargo.toml");
+    println!("      --out PATH        Destination .iss file (default integrations/windows/installer/version.iss)");
     println!("    --help              Print this help");
 }
 
@@ -657,6 +739,12 @@ fn main() {
                 std::process::exit(2);
             }
         }
+        Some("release-version") => {
+            if let Err(err) = run_release_version(&args[1..]) {
+                eprintln!("release-version: {err}");
+                std::process::exit(2);
+            }
+        }
         Some("--help") | Some("-h") | None => print_help(),
         Some(other) => {
             eprintln!("unknown command: `{other}`");
@@ -669,6 +757,42 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn msix_version_pads_three_part_input() {
+        assert_eq!(msix_version("1.0.0").as_deref(), Some("1.0.0.0"));
+    }
+
+    #[test]
+    fn msix_version_keeps_four_part_input() {
+        assert_eq!(msix_version("1.0.0.1").as_deref(), Some("1.0.0.1"));
+    }
+
+    #[test]
+    fn msix_version_rejects_non_numeric_parts() {
+        assert_eq!(msix_version("1.0"), None);
+        assert_eq!(msix_version("1.0.x"), None);
+    }
+
+    #[test]
+    fn version_iss_pins_the_package_version() {
+        assert_eq!(
+            render_version_iss("1.0.0"),
+            "#define AppVersion \"1.0.0\"\n"
+        );
+    }
+
+    #[test]
+    fn release_version_args_default_to_the_committed_include() {
+        assert_eq!(parse_release_version_args(&[]), Ok(version_iss_path()));
+        assert_eq!(
+            parse_release_version_args(&["--out".into(), "x.iss".into()]),
+            Ok(PathBuf::from("x.iss"))
+        );
+        assert!(parse_release_version_args(&["--bogus".into()]).is_err());
+        assert!(parse_release_version_args(&["--out".into()]).is_err());
+        assert!(parse_release_version_args(&["--out".into(), "--out".into()]).is_err());
+    }
 
     #[test]
     fn nearest_rank_percentiles() {
@@ -709,7 +833,7 @@ mod tests {
         let _ = fs::remove_file(&out);
 
         let rest = stamped.as_str();
-        while let Some(start) = rest.find('@') {
+        if let Some(start) = rest.find('@') {
             let tail = &rest[start + 1..];
             let end = tail
                 .find('@')
@@ -719,10 +843,10 @@ mod tests {
 
         for expected in [
             "Publisher=\"CN=Ronggo\"",
-            "Version=\"0.1.0.0\"",
+            "Version=\"1.0.0.0\"",
             "Id=\"BuiltInCompress\"",
             "d6f197f4-302b-4bda-9c9b-bd6300c919d3",
-            "bic-win-shell-0.1.0-dev1.dll",
+            "bic-win-shell-dev.dll",
             "Verb Id=\"bicRoot\" Clsid=\"d6f197f4-302b-4bda-9c9b-bd6300c919d3\"",
         ] {
             assert!(

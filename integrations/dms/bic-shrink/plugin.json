@@ -2,7 +2,7 @@
     "id": "bicShrink",
     "name": "Built-in Compress",
     "description": "Compress PDFs and images to a target size from the launcher. Runs locally with the bic CLI.",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "author": "Bic-Shrink contributors",
     "icon": "compress",
     "type": "composite",

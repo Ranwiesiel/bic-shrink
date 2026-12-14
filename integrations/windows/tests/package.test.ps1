@@ -213,7 +213,8 @@ try {
         Assert-Contains $iss 'PrivilegesRequired=admin' 'installer elevation'
         # Cargo emits underscores; the manifest pins hyphens. Installer renames.
         Assert-Contains $iss 'bic_win_shell.dll' 'installer cargo DLL name'
-        Assert-Contains $iss 'bic-win-shell-0.1.0-dev1.dll' 'installer dev DLL DestName'
+        Assert-Contains $iss 'DestName: bic-win-shell.dll' 'installer version-free DLL DestName'
+        Assert-Absent $iss 'bic-win-shell-0.1.0-dev1.dll' 'installer stale versioned DLL name'
         Assert-Contains $iss 'bic-win-shell.dll' 'installer release DLL DestName'
         Assert-Contains $iss 'DestName:' 'installer staged copy-rename'
         Assert-Contains $iss 'AppxManifest.xml' 'installer staged manifest'
@@ -228,6 +229,26 @@ try {
         }
         Assert-Absent $iss 'Source: ..\..\' 'installer must use staged artifacts only'
         Assert-Absent $iss 'Source: integrations' 'installer must use staged artifacts only'
+    }
+
+    # --- 4b. Stamped manifest pins the x64 package architecture --------------
+    # The payload is x64-only, so an architecture-neutral identity would let the
+    # sparse package register on an arm64 device whose shell DLL cannot load.
+    $stampedManifest = Join-Path $tempRoot 'AppxManifest.xml'
+    Push-Location ([System.IO.Path]::GetFullPath((Join-Path $scriptDir '..\..\..')))
+    $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+    $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $stampOutput = (& cargo xtask stamp-manifest --mode dev --out $stampedManifest 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    $ErrorActionPreference = $previousEap
+    Pop-Location
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stampedManifest -PathType Leaf)) {
+        Add-Failure "FAIL [stamp-manifest architecture check]: exit $LASTEXITCODE`n$stampOutput"
+    } else {
+        $stampedText = [System.IO.File]::ReadAllText($stampedManifest)
+        Assert-Contains $stampedText 'ProcessorArchitecture="x64"' 'stamped manifest architecture'
+        Assert-Absent $stampedText 'ProcessorArchitecture="neutral"' 'stamped manifest neutral architecture'
     }
 
     # --- 5. README documents operator recovery and release gates -------------
