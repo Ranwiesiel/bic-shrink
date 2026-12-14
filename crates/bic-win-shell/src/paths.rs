@@ -196,13 +196,13 @@ mod tests {
     use crate::request::RequestSpec;
     use crate::test_serial;
     use std::cell::Cell;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use test_support::{request_files, shell_item_array, unique_temp_file, ComApartment};
     use windows::core::Error;
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::UI::Shell::SIGDN_FILESYSPATH;
 
-    fn assert_contains_path(paths: &[PathBuf], expected: &PathBuf) {
+    fn assert_contains_path(paths: &[PathBuf], expected: &Path) {
         let wanted = expected.to_string_lossy().to_string();
         assert!(
             paths

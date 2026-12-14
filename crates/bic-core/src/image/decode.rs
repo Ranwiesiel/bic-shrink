@@ -37,7 +37,7 @@ pub fn decode(bytes: &[u8]) -> anyhow::Result<Decoded> {
 /// Composite straight RGBA over white: `out = (src * a + 255 * (255 - a)) / 255`.
 pub fn flatten_on_white(d: &Decoded) -> Rgb8Image {
     let mut data = Vec::with_capacity(d.w as usize * d.h as usize * 3);
-    for pixel in d.rgba.chunks_exact(4) {
+    for pixel in d.rgba.as_chunks::<4>().0 {
         let a = pixel[3] as u32;
         for &channel in &pixel[..3] {
             data.push(((channel as u32 * a + 255 * (255 - a)) / 255) as u8);

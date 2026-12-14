@@ -137,7 +137,9 @@ fn encode_indexed(image: &RgbaImage, max_colors: u16) -> anyhow::Result<Vec<u8>>
     let (w, h) = image.dimensions();
     let pixels: Vec<imagequant::RGBA> = image
         .as_raw()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| imagequant::RGBA {
             r: p[0],
             g: p[1],

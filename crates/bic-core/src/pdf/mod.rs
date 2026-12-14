@@ -361,7 +361,7 @@ mod tests {
     /// never painted, so only the `width / 8.5` fallback applies to it.
     fn placed_and_unplaced_pdf() -> Vec<u8> {
         let content = b"q 144 0 0 72 0 0 cm /Im0 Do Q";
-        let objects = vec![
+        let objects = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R /Im1 6 0 R >> >> /Contents 4 0 R >>".to_vec(),
@@ -602,7 +602,7 @@ mod tests {
         // while the old fallback would report 200 / 8.5 = 23.5.
         let mut inline =
             b"q 72 0 0 72 0 0 cm\nBI /W 200 /H 100 /BPC 8 /CS /DeviceGray\nID\n".to_vec();
-        inline.extend(std::iter::repeat(b'\x80').take(200 * 100));
+        inline.extend(std::iter::repeat_n(b'\x80', 200 * 100));
         inline.extend_from_slice(b"\nEI\nQ\n");
         let stream = doc
             .get_object_mut(content_id)

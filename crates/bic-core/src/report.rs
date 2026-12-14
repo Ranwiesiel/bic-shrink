@@ -60,21 +60,10 @@ pub enum PolicyChoice {
     Photo,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
 pub struct Params {
     pub tier: Option<u8>,
     pub quality: Option<u8>,
     pub scale: Option<f32>,
     pub dpi: Option<u32>,
-}
-
-impl Default for Params {
-    fn default() -> Self {
-        Self {
-            tier: None,
-            quality: None,
-            scale: None,
-            dpi: None,
-        }
-    }
 }

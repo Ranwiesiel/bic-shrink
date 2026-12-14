@@ -72,19 +72,17 @@ mod native {
     }
 
     fn is_executable_file(path: &Path) -> bool {
-        if !path.is_file() {
-            return false;
-        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::metadata(path)
-                .map(|meta| meta.permissions().mode() & 0o111 != 0)
-                .unwrap_or(false)
+            path.is_file()
+                && fs::metadata(path)
+                    .map(|meta| meta.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
         }
         #[cfg(not(unix))]
         {
-            true
+            path.is_file()
         }
     }
 

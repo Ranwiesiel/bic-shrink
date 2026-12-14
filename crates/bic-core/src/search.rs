@@ -90,7 +90,7 @@ pub fn converge(
             // Upper mid: when hi - q == 1 this probes hi, so the bracket always
             // closes and a q_max that fits can actually be reached. usize avoids
             // overflowing a u8 at the top of the quality range.
-            let mid = ((q as usize + hi as usize + 1) / 2) as u8;
+            let mid = (q as usize + hi as usize).div_ceil(2) as u8;
             if let Some(mid_bytes) = fitting_size(probe, mid, 1.0, budget)? {
                 q = mid;
                 bytes = mid_bytes;

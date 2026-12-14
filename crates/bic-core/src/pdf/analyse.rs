@@ -224,7 +224,7 @@ fn form_resources(doc: &Document, form: &Dictionary, parent: &Dictionary) -> Dic
         Ok(Object::Reference(id)) => doc
             .get_object(*id)
             .and_then(Object::as_dict)
-            .map(Dictionary::clone)
+            .cloned()
             .unwrap_or_else(|_| parent.clone()),
         _ => parent.clone(),
     }
@@ -232,7 +232,7 @@ fn form_resources(doc: &Document, form: &Dictionary, parent: &Dictionary) -> Dic
 
 fn matrix_from_dict(dict: &Dictionary) -> Matrix {
     match dict.get(b"Matrix") {
-        Ok(Object::Array(values)) => matrix_from_operands(&values).unwrap_or_else(Matrix::identity),
+        Ok(Object::Array(values)) => matrix_from_operands(values).unwrap_or_else(Matrix::identity),
         _ => Matrix::identity(),
     }
 }
@@ -1036,7 +1036,7 @@ mod tests {
 
     /// Minimal one-page PDF with a 200x100 image XObject and a custom content stream.
     fn synthetic_pdf(content: &[u8]) -> Vec<u8> {
-        let objects = vec![
+        let objects = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),

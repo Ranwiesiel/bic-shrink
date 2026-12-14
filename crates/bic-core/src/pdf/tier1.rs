@@ -151,7 +151,7 @@ pub fn tier1(
             }
             let encoded_alpha = match (smask, &alpha) {
                 (Some(mask_id), Some(alpha)) => {
-                    let plane = resize_gray(&alpha, decoded.w, decoded.h, resized.w, resized.h);
+                    let plane = resize_gray(alpha, decoded.w, decoded.h, resized.w, resized.h);
                     Some(
                         deflate(&plane)
                             .with_context(|| format!("encoding SMask of image {mask_id:?}"))?,
@@ -661,7 +661,7 @@ fn ensure_identity_decode(dict: &Dictionary) -> anyhow::Result<()> {
         anyhow::bail!("/Decode must be an array");
     };
     anyhow::ensure!(values.len() % 2 == 0, "/Decode must contain value pairs");
-    for pair in values.chunks_exact(2) {
+    for pair in values.as_chunks::<2>().0 {
         let low = pair[0]
             .as_float()
             .map_err(|_| anyhow::anyhow!("non-numeric /Decode entry"))?;
@@ -1014,7 +1014,7 @@ fn paeth(left: u8, above: u8, upper_left: u8) -> u8 {
 /// Straight RGB bytes from already-opaque samples, without compositing white.
 fn raw_rgb(decoded: &Decoded) -> Rgb8Image {
     let mut data = Vec::with_capacity(decoded.w as usize * decoded.h as usize * 3);
-    for pixel in decoded.rgba.chunks_exact(4) {
+    for pixel in decoded.rgba.as_chunks::<4>().0 {
         data.extend_from_slice(&pixel[..3]);
     }
     Rgb8Image {
@@ -1029,7 +1029,13 @@ fn raw_rgb(decoded: &Decoded) -> Rgb8Image {
 fn read_alpha(doc: &Document, id: ObjectId, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
     let decoded = read_image(doc, id)?;
     anyhow::ensure!(decoded.w > 0 && decoded.h > 0, "empty SMask {id:?}");
-    let plane: Vec<u8> = decoded.rgba.chunks_exact(4).map(|p| p[0]).collect();
+    let plane: Vec<u8> = decoded
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[0])
+        .collect();
     if (decoded.w, decoded.h) != (w, h) {
         Ok(resize_gray(&plane, decoded.w, decoded.h, w, h))
     } else {
@@ -1049,7 +1055,13 @@ fn resize_gray(gray: &[u8], w: u32, h: u32, new_w: u32, new_h: u32) -> Vec<u8> {
     }
     let scale = new_w as f32 / w as f32;
     let resized = resize_rgb(&Rgb8Image { w, h, data: rgb }, scale);
-    resized.data.chunks_exact(3).map(|p| p[0]).collect()
+    resized
+        .data
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| p[0])
+        .collect()
 }
 
 #[cfg(test)]
@@ -1589,7 +1601,7 @@ mod tests {
             (4, 4),
             "/DeviceGray",
             " /Decode [1 0]",
-            &deflate(&vec![0u8; 16]).unwrap(),
+            &deflate(&[0u8; 16]).unwrap(),
         );
         let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
         let a = analyse(&doc);
@@ -1618,7 +1630,7 @@ mod tests {
             (4, 4),
             "/DeviceGray",
             " /Decode [0 1]",
-            &deflate(&vec![0u8; 16]).unwrap(),
+            &deflate(&[0u8; 16]).unwrap(),
         );
         let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
         let a = analyse(&doc);
@@ -1691,12 +1703,7 @@ mod tests {
             let extra = format!(
                 " /DecodeParms << /Predictor {predictor} /Columns 9223372036854775807 /Colors 3 /BitsPerComponent 8 >>"
             );
-            let pdf = one_image_pdf(
-                (4, 4),
-                "/DeviceRGB",
-                &extra,
-                &deflate(&vec![0u8; 64]).unwrap(),
-            );
+            let pdf = one_image_pdf((4, 4), "/DeviceRGB", &extra, &deflate(&[0u8; 64]).unwrap());
             let mut doc = lopdf::Document::load_mem(&pdf).unwrap();
             let a = analyse(&doc);
             let stats = tier1(

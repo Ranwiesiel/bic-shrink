@@ -154,7 +154,7 @@ mod tests {
             .get(b"Metadata")
             .is_err());
         assert!(
-            doc.objects.get(&(9, 0)).is_none(),
+            !doc.objects.contains_key(&(9, 0)),
             "unreferenced object should be pruned"
         );
         assert_eq!(doc.get_pages().len(), 1);

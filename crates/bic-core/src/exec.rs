@@ -756,7 +756,7 @@ mod tests {
         std::fs::copy(fixture("photo.jpg"), &src).unwrap();
         let mut events = Vec::new();
         let rep = run(
-            &[src.clone()],
+            std::slice::from_ref(&src),
             &JobOptions {
                 target: 40_000,
                 policy: PolicyChoice::Auto,

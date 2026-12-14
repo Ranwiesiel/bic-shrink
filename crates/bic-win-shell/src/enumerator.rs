@@ -36,6 +36,10 @@ impl Drop for CommandEnum {
 }
 
 impl IEnumExplorerCommand_Impl for CommandEnum_Impl {
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "COM trait signature is fixed by windows-rs; raw pointers are dereferenced only inside an unsafe block"
+    )]
     fn Next(
         &self,
         celt: u32,

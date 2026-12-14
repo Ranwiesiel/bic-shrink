@@ -13,16 +13,20 @@ use crate::verb::{VerbKey, DEV_CLSID, RELEASE_CLSID};
 use crate::{object_created, object_destroyed, server_lock, server_unlock, SERVER_LOCKS};
 
 /// Standard DLL export: hands out a class factory for the stamped CLSID only.
+///
+/// # Safety
+/// Caller must provide valid pointers per the COM `DllGetClassObject` contract.
 #[no_mangle]
-pub extern "system" fn DllGetClassObject(
+pub unsafe extern "system" fn DllGetClassObject(
     rclsid: *const GUID,
     riid: *const GUID,
     ppv: *mut *mut c_void,
 ) -> HRESULT {
+    if ppv.is_null() || rclsid.is_null() || riid.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: pointers validated non-null above; COM caller owns the out-parameter contract.
     unsafe {
-        if ppv.is_null() || rclsid.is_null() || riid.is_null() {
-            return E_POINTER;
-        }
         *ppv = null_mut();
 
         let clsid = *rclsid;
@@ -71,6 +75,10 @@ impl Drop for ClassFactory {
 }
 
 impl IClassFactory_Impl for ClassFactory_Impl {
+    #[expect(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "COM trait signature is fixed by windows-rs; raw pointers are dereferenced only inside an unsafe block"
+    )]
     fn CreateInstance(
         &self,
         punkouter: Ref<windows::core::IUnknown>,
@@ -140,7 +148,8 @@ mod tests {
         let _guard = test_serial();
         let unknown = GUID::from_u128(0x11111111_2222_3333_4444_555555555555);
         let mut raw = null_mut();
-        let hr = DllGetClassObject(&unknown, &<IClassFactory as Interface>::IID, &mut raw);
+        let hr =
+            unsafe { DllGetClassObject(&unknown, &<IClassFactory as Interface>::IID, &mut raw) };
         assert_eq!(hr, CLASS_E_CLASSNOTAVAILABLE);
         assert!(raw.is_null());
     }
@@ -150,7 +159,7 @@ mod tests {
         let _guard = test_serial();
         let unknown_iid = GUID::from_u128(0x22222222_3333_4444_5555_666666666666);
         let mut raw = null_mut();
-        let hr = DllGetClassObject(&DEV_CLSID, &unknown_iid, &mut raw);
+        let hr = unsafe { DllGetClassObject(&DEV_CLSID, &unknown_iid, &mut raw) };
         assert_eq!(hr, CLASS_E_CLASSNOTAVAILABLE);
         assert!(raw.is_null());
     }

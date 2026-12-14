@@ -128,8 +128,10 @@ pub fn spawn_gui(exe: &Path, request: &Path, breakaway: bool) -> Result<()> {
     #[cfg(test)]
     record_test_command_line(&command_line);
 
-    let mut startup = STARTUPINFOW::default();
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
     let mut process_info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     let flags = creation_flags(breakaway);
 
