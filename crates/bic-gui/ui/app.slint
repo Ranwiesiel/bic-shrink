@@ -108,6 +108,9 @@ export component AppWindow inherits Window {
     in-out property <bool> try-harder-visible: false;
     in-out property <bool> custom-visible: false;
     in-out property <bool> stopping: false;
+    // True while a launch is parked on the instance lock (another process
+    // holds it). The Compress button is disabled during that wait.
+    in-out property <bool> lock-waiting: false;
     in-out property <string> target-text: "1 MB";
     in-out property <string> policy-text: "auto";
     in-out property <bool> allow-lower: false;
@@ -390,7 +393,7 @@ export component AppWindow inherits Window {
                         ActionButton {
                             label: "Compress";
                             primary: true;
-                            enabled: !root.stopping;
+                            enabled: !root.stopping && !root.lock-waiting;
                             clicked => { root.compress-requested(); }
                         }
                         ActionButton {

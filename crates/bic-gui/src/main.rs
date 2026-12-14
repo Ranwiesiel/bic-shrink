@@ -12,6 +12,7 @@ slint::include_modules!();
 use bic_core::exec::{Progress, StageName};
 use bic_core::probe::Kind;
 use bic_core::report::JobReport;
+use bic_ipc::instance::{default_lock_path, InstanceGuard};
 use bic_ipc::{parse_target, PolicyChoice};
 use slint::{ComponentHandle, Timer, TimerMode};
 use state::ViewState;
@@ -19,7 +20,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, SyncSender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use trace::{SystemClock, Trace, CHECKPOINTS};
 
 use crate::argv::Launch;
@@ -237,15 +238,71 @@ fn drain_progress(rx: &mut mpsc::Receiver<Progress>, ui: &mut UiState) {
     }
 }
 
+/// How long a launch parked on the instance lock keeps waiting before the
+/// GUI gives up and drops it.
+const LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// State of the instance-lock wait.
+#[derive(Default)]
+struct LockWait {
+    /// When the first launch was parked; `None` once no launch is parked.
+    since: Option<Instant>,
+    /// Set once the 120 s give-up dropped the parked launch.
+    abandoned: bool,
+}
+
+/// Lock-related shared state: the held instance guard, the launch parked
+/// while another process holds the lock, and the wait anchor.
+struct LockState {
+    instance: Rc<RefCell<Option<InstanceGuard>>>,
+    pending: Rc<RefCell<Option<Launch>>>,
+    wait: Rc<RefCell<LockWait>>,
+}
+
 /// Start (or restart) one job. Reset the per-job view and the terminal report
 /// so a Try harder restart cannot inherit the previous attempt's exit code.
+///
+/// The job takes the cross-process instance lock first: when the lock is
+/// free the guard is stored in `lock.instance` (held for the UI lifetime)
+/// and the job starts; when another process holds it, the launch is parked
+/// in `lock.pending` and the UI waits for the pump to retry.
 fn start_job(
     launch: Launch,
     config: &Config,
     tx: &SyncSender<Progress>,
     job_slot: &Rc<RefCell<Option<job::JobHandle>>>,
     ui: &Rc<RefCell<UiState>>,
+    app: &AppWindow,
+    lock: &LockState,
 ) {
+    // The GUI holds the lock for its lifetime once it has one: a later
+    // job in the same process must not see its own guard as contention.
+    if lock.instance.borrow().is_none() {
+        match InstanceGuard::try_acquire_at(default_lock_path()) {
+            Ok(Some(guard)) => {
+                *lock.instance.borrow_mut() = Some(guard);
+            }
+            Ok(None) => {
+                // Another process holds the lock: park the launch (the
+                // first request wins) and wait for the pump to retry.
+                if lock.pending.borrow().is_none() {
+                    *lock.pending.borrow_mut() = Some(launch);
+                }
+                if lock.wait.borrow().since.is_none() {
+                    *lock.wait.borrow_mut() = LockWait {
+                        since: Some(Instant::now()),
+                        abandoned: false,
+                    };
+                }
+                app.set_stage_text("Another compression is running. Waiting…".into());
+                return;
+            }
+            Err(err) => {
+                eprintln!("bic-gui: cannot open the instance lock: {err}");
+                return;
+            }
+        }
+    }
     {
         let mut ui = ui.borrow_mut();
         ui.final_report = None;
@@ -444,6 +501,13 @@ fn main() {
     // (cancelling the old one) whenever a new job starts.
     let auto_close = Rc::new(RefCell::new(None::<Timer>));
     let job_slot = Rc::new(RefCell::new(None::<job::JobHandle>));
+    // Cross-process single-instance lock, held for the UI lifetime once a
+    // job has taken it.
+    let lock = Rc::new(LockState {
+        instance: Rc::new(RefCell::new(None::<InstanceGuard>)),
+        pending: Rc::new(RefCell::new(None::<Launch>)),
+        wait: Rc::new(RefCell::new(LockWait::default())),
+    });
 
     let pump_state = ui_state.clone();
     let pump_rx = progress_rx.clone();
@@ -457,6 +521,7 @@ fn main() {
     let pump_drop_tx = progress_tx.clone();
     let pump_drop_slot = job_slot.clone();
     let pump_info_rx = info_rx.clone();
+    let pump_lock = lock.clone();
     let pump_timer = Timer::default();
     pump_timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
         // Retry the native drop hook until it installs or the bounded attempts
@@ -464,7 +529,7 @@ fn main() {
         {
             let mut installer = pump_drop_installer.borrow_mut();
             if let Some(app) = pump_app.upgrade() {
-                installer.tick(&app.window());
+                installer.tick(app.window());
             }
         }
         // Drain outside the UI-state borrow: `start_job` resets the per-job
@@ -484,13 +549,61 @@ fn main() {
             // policy, started immediately. Dropping never opens Custom.
             let target = parse_target(&pump_drop_config.borrow().last_custom_target)
                 .unwrap_or(job::DEFAULT_TARGET);
-            start_job(
-                Launch::Preset { target, paths },
-                &pump_drop_config.borrow(),
-                &pump_drop_tx,
-                &pump_drop_slot,
-                &pump_state,
-            );
+            if let Some(app) = pump_app.upgrade() {
+                start_job(
+                    Launch::Preset { target, paths },
+                    &pump_drop_config.borrow(),
+                    &pump_drop_tx,
+                    &pump_drop_slot,
+                    &pump_state,
+                    &app,
+                    &pump_lock,
+                );
+            }
+        }
+
+        // Instance-lock wait: a launch parked in `lock.pending` retries at
+        // most once per tick (the pump ticks every 16 ms); the parked
+        // launch starts as soon as the lock is free, and is dropped after
+        // 120 s.
+        if pump_lock.pending.borrow().is_some() {
+            if pump_lock.instance.borrow().is_none() {
+                if let Ok(Some(guard)) = InstanceGuard::try_acquire_at(default_lock_path()) {
+                    // The lock is free now: keep the guard for the UI
+                    // lifetime and start the parked launch.
+                    *pump_lock.instance.borrow_mut() = Some(guard);
+                    if let Some(app) = pump_app.upgrade() {
+                        let launch = pump_lock.pending.borrow_mut().take();
+                        if let Some(launch) = launch {
+                            start_job(
+                                launch,
+                                &pump_drop_config.borrow(),
+                                &pump_drop_tx,
+                                &pump_drop_slot,
+                                &pump_state,
+                                &app,
+                                &pump_lock,
+                            );
+                        }
+                    }
+                    // The wait is over; forget its anchor.
+                    let mut wait = pump_lock.wait.borrow_mut();
+                    wait.since = None;
+                }
+            }
+            if pump_lock
+                .wait
+                .borrow()
+                .since
+                .is_some_and(|since| since.elapsed() >= LOCK_WAIT_TIMEOUT)
+            {
+                // Give up: drop the parked launch.
+                *pump_lock.pending.borrow_mut() = None;
+                *pump_lock.wait.borrow_mut() = LockWait {
+                    since: None,
+                    abandoned: true,
+                };
+            }
         }
 
         let mut info_text = None;
@@ -519,6 +632,18 @@ fn main() {
             .unwrap_or(false);
         if let Some(app) = pump_app.upgrade() {
             sync_window(&app, &state.view);
+            // `sync_window` recomputes the stage text from the view each
+            // tick, so re-apply the instance-lock wait on top of it.
+            if pump_lock.pending.borrow().is_some() {
+                app.set_stage_text("Another compression is running. Waiting…".into());
+            } else if pump_lock.wait.borrow().abandoned {
+                app.set_stage_text(
+                    "Another compression is still running. Try again in a moment.".into(),
+                );
+            }
+            // A launch parked on the instance lock keeps the Compress
+            // button disabled until the wait ends.
+            app.set_lock_waiting(pump_lock.pending.borrow().is_some());
             if !had_auto_close && now_auto_close {
                 let weak = app.as_weak();
                 let timer = Timer::default();
@@ -546,6 +671,7 @@ fn main() {
     let frame_config = config.clone();
     let frame_tx = progress_tx.clone();
     let frame_launch = launch.clone();
+    let frame_lock = lock.clone();
     let frame_unattended = is_unattended(&frame_launch);
     Timer::single_shot(Duration::from_millis(1), move || {
         first_frame_trace.checkpoint("frame_present");
@@ -558,13 +684,17 @@ fn main() {
         // Custom mode waits for Compress so the user can choose a target and
         // policy; `--request` and `--preset` are unattended and start at once.
         if frame_unattended {
-            start_job(
-                frame_launch,
-                &frame_config.borrow(),
-                &frame_tx,
-                &frame_job_slot,
-                &frame_ui,
-            );
+            if let Some(app) = timer_app.upgrade() {
+                start_job(
+                    frame_launch,
+                    &frame_config.borrow(),
+                    &frame_tx,
+                    &frame_job_slot,
+                    &frame_ui,
+                    &app,
+                    &frame_lock,
+                );
+            }
         }
     });
 
@@ -705,6 +835,7 @@ fn main() {
     let compress_tx = progress_tx.clone();
     let compress_slot = job_slot.clone();
     let compress_auto_close = auto_close.clone();
+    let compress_lock = lock.clone();
     app.on_compress_requested(move || {
         let Some(app) = compress_app.upgrade() else {
             return;
@@ -756,6 +887,8 @@ fn main() {
             &compress_tx,
             &compress_slot,
             &compress_ui,
+            &app,
+            &compress_lock,
         );
     });
 

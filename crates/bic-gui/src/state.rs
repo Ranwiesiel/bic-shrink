@@ -505,8 +505,10 @@ mod tests {
 
     #[test]
     fn interactive_success_keeps_the_result_row_open() {
-        let mut state = ViewState::default();
-        state.interactive = true;
+        let mut state = ViewState {
+            interactive: true,
+            ..ViewState::default()
+        };
         start(&mut state);
         apply(
             &mut state,
@@ -536,7 +538,7 @@ mod tests {
             height: 0,
         };
         assert_eq!(
-            format_file_info(&[one.clone()]),
+            format_file_info(std::slice::from_ref(&one)),
             "proceedings.pdf, 105.0 MB, PDF, 624 pages"
         );
         let image = FileInfo {
@@ -548,7 +550,7 @@ mod tests {
             height: 3000,
         };
         assert_eq!(
-            format_file_info(&[image.clone()]),
+            format_file_info(std::slice::from_ref(&image)),
             "photo.jpg, 40 KB, JPEG, 4000x3000"
         );
         assert_eq!(format_file_info(&[one, image]), "2 files, 105.0 MB total");
@@ -582,8 +584,10 @@ mod tests {
 
     #[test]
     fn cancel_without_a_job_does_not_latch_stopping() {
-        let mut state = ViewState::default();
-        state.custom_visible = true;
+        let mut state = ViewState {
+            custom_visible: true,
+            ..ViewState::default()
+        };
         // Custom panel Cancel before Compress: no worker, so no "Stopping…".
         assert!(!request_cancel(&mut state, false));
         assert!(!state.stopping);

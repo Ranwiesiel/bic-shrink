@@ -148,6 +148,16 @@ fn main() {
 }
 
 fn compress(args: CompressArgs) -> Result<i32> {
+    // The instance lock is held for the whole job: `_guard` is a named
+    // binding, so it is dropped only when `compress` returns.
+    let _guard = match bic_ipc::instance::InstanceGuard::acquire() {
+        Ok(guard) => guard,
+        Err(bic_ipc::instance::AcquireError::Busy) => {
+            eprintln!("bic: another bic job is running");
+            return Ok(3);
+        }
+        Err(bic_ipc::instance::AcquireError::Io(err)) => return Err(anyhow!(err)),
+    };
     let opts = JobOptions {
         target: args.target,
         policy: args.policy.into(),
@@ -165,6 +175,15 @@ fn compress(args: CompressArgs) -> Result<i32> {
 }
 
 fn merge(args: MergeArgs) -> Result<i32> {
+    // Same contract as `compress`: the guard is held for the whole job.
+    let _guard = match bic_ipc::instance::InstanceGuard::acquire() {
+        Ok(guard) => guard,
+        Err(bic_ipc::instance::AcquireError::Busy) => {
+            eprintln!("bic: another bic job is running");
+            return Ok(3);
+        }
+        Err(bic_ipc::instance::AcquireError::Io(err)) => return Err(anyhow!(err)),
+    };
     let opts = JobOptions {
         target: args.target,
         policy: PolicyChoice::Auto,

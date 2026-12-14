@@ -70,3 +70,26 @@ fn json_mode_emits_a_parseable_report() {
     assert_eq!(rep.schema, 1);
     assert!(rep.files[0].reached);
 }
+
+#[test]
+fn busy_lock_exits_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("bic.lock");
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap();
+    held.try_lock().unwrap();
+
+    assert_cmd::Command::cargo_bin("bic")
+        .unwrap()
+        .env("BIC_LOCK_PATH", &lock)
+        .env("BIC_LOCK_TIMEOUT_MS", "200")
+        .args(["compress", "--target", "500k", "--"])
+        .arg(fixture("screenshot.png"))
+        .assert()
+        .code(3);
+}
