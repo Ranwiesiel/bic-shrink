@@ -9,7 +9,7 @@ $windowsDir = [System.IO.Path]::GetFullPath((Join-Path $scriptDir '..'))
 $trustScript = Join-Path $windowsDir 'trust-package-signer.ps1'
 $failures = New-Object 'System.Collections.Generic.List[string]'
 $tempRoot = $null
-$cert = $null
+$certsToCleanup = New-Object 'System.Collections.Generic.List[object]'
 
 function Add-Failure {
     param([string]$Message)
@@ -50,6 +50,7 @@ try {
         -KeyUsage DigitalSignature `
         -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}') `
         -CertStoreLocation 'Cert:\CurrentUser\My'
+    $certsToCleanup.Add($cert) | Out-Null
 
     $cerPath = Join-Path $tempRoot 'ronggo.cer'
     Export-Certificate -Cert $cert -FilePath $cerPath | Out-Null
@@ -84,18 +85,38 @@ try {
             Add-Failure "FAIL [missing exit]: expected non-zero, got 0. Output:`n$($missing.Output)"
         }
         Assert-Contains $missing.Output 'expected-signer.txt' 'missing mentions expected-signer.txt'
+
+        # Case 4: code-signing plus a second EKU (serverAuth) -> non-zero, EKU refusal.
+        $multiEkuCert = New-SelfSignedCertificate -Type Custom `
+            -Subject 'CN=Ronggo' `
+            -KeyUsage DigitalSignature `
+            -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3,1.3.6.1.5.5.7.3.1', '2.5.29.19={text}') `
+            -CertStoreLocation 'Cert:\CurrentUser\My'
+        $certsToCleanup.Add($multiEkuCert) | Out-Null
+        $multiEkuCerPath = Join-Path $tempRoot 'ronggo-multi-eku.cer'
+        Export-Certificate -Cert $multiEkuCert -FilePath $multiEkuCerPath | Out-Null
+        $multiEkuExpected = Join-Path $tempRoot 'expected-signer-multi-eku.txt'
+        [System.IO.File]::WriteAllText($multiEkuExpected, ("subject=CN=Ronggo`r`nsha1={0}`r`n" -f $multiEkuCert.Thumbprint), [System.Text.Encoding]::ASCII)
+        $multiEku = Invoke-TrustScript -Arguments @('-CertificatePath', $multiEkuCerPath, '-ExpectedSignerFile', $multiEkuExpected, '-Preview')
+        if ($multiEku.ExitCode -eq 0) {
+            Add-Failure "FAIL [multi-eku exit]: expected non-zero, got 0. Output:`n$($multiEku.Output)"
+        }
+        Assert-Contains $multiEku.Output 'EKU' 'multi-eku mentions EKU'
+        Assert-Contains $multiEku.Output 'trusted=no' 'multi-eku not trusted'
     }
 } catch {
     Add-Failure "FAIL [exception]: $_"
 } finally {
-    if ($null -ne $cert) {
-        try {
-            $certPath = Join-Path 'Cert:\CurrentUser\My' $cert.Thumbprint
-            if (Test-Path -LiteralPath $certPath) {
-                Remove-Item -LiteralPath $certPath -Force
+    foreach ($c in $certsToCleanup) {
+        if ($null -ne $c) {
+            try {
+                $certPath = Join-Path 'Cert:\CurrentUser\My' $c.Thumbprint
+                if (Test-Path -LiteralPath $certPath) {
+                    Remove-Item -LiteralPath $certPath -Force
+                }
+            } catch {
+                Add-Failure "FAIL [cleanup]: could not remove ephemeral cert $($c.Thumbprint): $_"
             }
-        } catch {
-            Add-Failure "FAIL [cleanup]: could not remove ephemeral cert $($cert.Thumbprint): $_"
         }
     }
     if ($tempRoot -and (Test-Path -LiteralPath $tempRoot -PathType Container)) {
@@ -107,5 +128,5 @@ if ($failures.Count -gt 0) {
     foreach ($failure in $failures) { Write-Host $failure }
     exit 1
 }
-Write-Host 'PASS: trust-package-signer.ps1 enforces subject+thumbprint pinning (match, mismatch, missing expected)'
+Write-Host 'PASS: trust-package-signer.ps1 enforces subject+thumbprint pinning (match, mismatch, missing expected, multi-EKU refusal)'
 exit 0

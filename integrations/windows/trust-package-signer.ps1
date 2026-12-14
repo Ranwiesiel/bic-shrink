@@ -82,18 +82,22 @@ function Get-CodeSigningEkus {
             }
         }
     }
-    return ,$ekus
+    # Emit items normally; caller normalizes with @() so 0/1/N EKUs stay flat.
+    return $ekus
 }
 
 $expected = Get-ExpectedSigner -Path $ExpectedSignerFile
 $cert = Get-SignerCertificate -CertPath $CertificatePath -PackagePath $Package
 
 $subject = $cert.Subject
-$thumbprint = $cert.Thumbprint.ToUpperInvariant()
+$thumbprint = $null
+if ($null -ne $cert.Thumbprint) {
+    $thumbprint = [string]$cert.Thumbprint.ToUpperInvariant()
+}
 $trusted = $true
 $reason = $null
 
-if ([string]::IsNullOrEmpty($subject) -or $null -eq $cert.Thumbprint) {
+if ([string]::IsNullOrEmpty($subject) -or [string]::IsNullOrEmpty($thumbprint)) {
     $trusted = $false
     $reason = 'trust-package-signer.ps1: certificate is missing subject or thumbprint.'
 } elseif (-not [string]::Equals($subject, $expected.Subject, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -107,15 +111,19 @@ if ([string]::IsNullOrEmpty($subject) -or $null -eq $cert.Thumbprint) {
     $reason = ("trust-package-signer.ps1: issuer mismatch: expected self-issued <{0}> actual issuer <{1}>" -f $subject, $cert.Issuer)
 } else {
     $ekus = @(Get-CodeSigningEkus -Cert $cert)
+    $codeSigningOid = '1.3.6.1.5.5.7.3.3'
     $hasCodeSigning = $false
-    $onlyCodeSigning = $true
+    $hasOtherEku = $false
     foreach ($eku in $ekus) {
-        if ($eku -eq '1.3.6.1.5.5.7.3.3') { $hasCodeSigning = $true }
-        else { $onlyCodeSigning = $false }
+        if ([string]::Equals([string]$eku, $codeSigningOid, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $hasCodeSigning = $true
+        } else {
+            $hasOtherEku = $true
+        }
     }
-    if (-not $hasCodeSigning -or -not $onlyCodeSigning -or $ekus.Count -ne 1) {
+    if (-not $hasCodeSigning -or $hasOtherEku -or $ekus.Count -ne 1) {
         $trusted = $false
-        $reason = ("trust-package-signer.ps1: EKU mismatch: expected only 1.3.6.1.5.5.7.3.3, actual <{0}>" -f ($ekus -join ','))
+        $reason = ("trust-package-signer.ps1: EKU mismatch: expected only {0}, actual <{1}>" -f $codeSigningOid, ($ekus -join ','))
     } else {
         $bc = Get-BasicConstraints -Cert $cert
         if ($null -eq $bc) {
