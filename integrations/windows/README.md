@@ -171,7 +171,7 @@ never copies from or modifies a source file.
 `C:\Program Files\Built-in Compress` on x64 Windows) does:
 
 1. Stops `bic-gui.exe` if running.
-2. Shows a **Publisher certificate** consent page (unchecked by default) showing
+2. Shows a **Publisher certificate** consent page (checked by default) showing
    the pinned SHA-1 thumbprint.
 3. Runs `trust-package-signer.ps1 -Package ... -ExpectedSignerFile ...` only when
    the user consented. The script validates the signer subject/thumbprint, self-

@@ -61,7 +61,7 @@ round-trip is involved.
 
 1. Download `BuiltInCompress-setup-1.0.0.exe` from the release assets and run it as administrator.
 2. Windows SmartScreen may warn because the installer is signed with a self-signed certificate. Choose **More info → Run anyway** only if you obtained the installer from this project's release.
-3. The installer shows a **Publisher certificate** consent page (unchecked by default) with the pinned SHA-1 thumbprint (`834A05506F3367EBA20B3096AD9DA5DB6374CA58`). If you leave it unchecked, the installer still installs the product but falls back to the legacy **Show more options** menu.
+3. The installer shows a **Publisher certificate** consent page (checked by default) with the pinned SHA-1 thumbprint (`834A05506F3367EBA20B3096AD9DA5DB6374CA58`). If you uncheck it, the installer still installs the product but falls back to the legacy **Show more options** menu.
 4. If you consent, the installer imports that pinned certificate into `LocalMachine\TrustedPeople` (and nowhere else), registers the signed sparse package for the installing account, and restarts Explorer once so the top-level menu appears. Open File Explorer windows close during that restart.
 5. Uninstall from **Settings → Apps → Installed apps** (or Add/Remove Programs). Uninstall removes the package, the legacy registry keys, the pinned certificate from `LocalMachine\TrustedPeople` / `CurrentUser\TrustedPeople`, and the `HKLM\SOFTWARE\BuiltInCompress` record. It intentionally keeps `%APPDATA%\BuiltInCompress\config.toml` so your custom target survives a reinstall.
 

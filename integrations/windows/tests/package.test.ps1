@@ -267,7 +267,7 @@ try {
         Assert-Contains $iss 'THIRD-PARTY-NOTICES.txt' 'installer third-party notices'
         Assert-Contains $iss 'Source: {#Staging}\LICENSE; DestDir: {app};' 'installer stages LICENSE'
         Assert-Contains $iss 'TrustConsent' 'installer trust consent gate'
-        Assert-Absent $iss 'Values[0] := True' 'installer consent defaults unchecked'
+        Assert-Contains $iss 'TrustPage.Values[0] := True' 'installer consent defaults checked'
         Assert-Contains $iss 'bic.exe' 'installer bic.exe staged'
         Assert-Contains $iss 'PrivilegesRequired=admin' 'installer elevation'
         # Cargo emits underscores; the manifest pins hyphens. Installer renames.

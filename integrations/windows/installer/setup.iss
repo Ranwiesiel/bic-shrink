@@ -88,6 +88,9 @@ begin
     'Installing also restarts Explorer so the new menu appears; open Explorer windows will close.',
     False, False);
   TrustPage.Add('Trust the Built-in Compress signing certificate on this PC');
+  // Pre-checked by product decision: the certificate is pinned by thumbprint
+  // and the user can still clear the box.
+  TrustPage.Values[0] := True;
 end;
 
 function TrustConsent: Boolean;
