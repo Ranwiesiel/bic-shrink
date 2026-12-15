@@ -247,27 +247,21 @@ try {
         Assert-Contains $iss 'Source: {#Staging}\unregister-sparse.ps1; DestDir: {app};' 'installer stages unregister-sparse.ps1'
         Assert-Contains $iss 'Source: {#Staging}\install-menu.ps1; DestDir: {app};' 'installer stages install-menu.ps1'
         Assert-Contains $iss 'Source: {#Staging}\uninstall-menu.ps1; DestDir: {app};' 'installer stages uninstall-menu.ps1'
-        Assert-Contains $iss 'Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-package-signer.ps1"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting package signing certificate"; Check: TrustConsent' 'installer Run trusts signer gated by consent'
+        Assert-Contains $iss 'Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-package-signer.ps1"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting package signing certificate"' 'installer Run trusts signer unconditionally'
         Assert-Contains $iss 'Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1""' 'installer Run invokes install-menu'
         Assert-Contains $iss 'Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1""' 'installer Run/UninstallRun invokes uninstall-menu'
-        $installMenuRunLine = ($iss -split "`n" | Where-Object { $_ -match 'install-menu\.ps1' -and $_ -match 'StatusMsg: "Installing Built-in Compress menu"' } | Select-Object -First 1)
-        if ($null -eq $installMenuRunLine) {
-            Add-Failure 'FAIL [install-menu run line]: could not find install-menu.ps1 Run line'
-        } elseif ($installMenuRunLine.IndexOf('Check: TrustConsent', [System.StringComparison]::Ordinal) -ge 0) {
-            Add-Failure 'FAIL [install-menu consent gate]: install-menu Run line must not be gated by TrustConsent'
-        }
         $trustRunLine = ($iss -split "`n" | Where-Object { $_ -match 'trust-package-signer\.ps1' -and $_ -match 'StatusMsg: "Trusting package signing certificate"' } | Select-Object -First 1)
         if ($null -eq $trustRunLine) {
             Add-Failure 'FAIL [trust run line]: could not find trust-package-signer.ps1 Run line'
-        } elseif ($trustRunLine.IndexOf('Check: TrustConsent', [System.StringComparison]::Ordinal) -lt 0) {
-            Add-Failure 'FAIL [trust consent gate]: trust-package-signer.ps1 Run line must be gated by TrustConsent'
+        } elseif ($trustRunLine.IndexOf('Check:', [System.StringComparison]::Ordinal) -ge 0) {
+            Add-Failure 'FAIL [trust consent gate]: trust-package-signer.ps1 Run line must not be gated'
         }
         Assert-Contains $iss 'trust-package-signer.ps1' 'installer signer trust script'
         Assert-Contains $iss 'expected-signer.txt' 'installer expected signer file'
         Assert-Contains $iss 'THIRD-PARTY-NOTICES.txt' 'installer third-party notices'
         Assert-Contains $iss 'Source: {#Staging}\LICENSE; DestDir: {app};' 'installer stages LICENSE'
-        Assert-Contains $iss 'TrustConsent' 'installer trust consent gate'
-        Assert-Contains $iss 'TrustPage.Values[0] := True' 'installer consent defaults checked'
+        Assert-Absent $iss 'TrustConsent' 'installer has no trust consent gate'
+        Assert-Absent $iss 'CreateInputOptionPage' 'installer has no consent page'
         Assert-Contains $iss 'bic.exe' 'installer bic.exe staged'
         Assert-Contains $iss 'PrivilegesRequired=admin' 'installer elevation'
         # Cargo emits underscores; the manifest pins hyphens. Installer renames.
@@ -288,9 +282,9 @@ try {
         Assert-Contains $iss '-NoExplorerRestart -KeepCertificate' 'installer cleanup keeps certificate and skips explorer restart'
         # Silent installs run install-menu.ps1 with -Quiet; interactive ones
         # keep the visible fallback dialog.
-        Assert-Contains $iss 'StatusMsg: "Installing Built-in Compress menu"; Check: IsSilentInstall' 'installer silent install path'
+        Assert-Contains $iss 'StatusMsg: "Installing Built-in Compress menu (Explorer restarts)"; Check: IsSilentInstall' 'installer silent install path'
         Assert-Contains $iss '-ExpectedSignerFile ""{app}\expected-signer.txt"" -Quiet"; WorkingDir: "{app}"; Flags: runhidden' 'installer silent install passes -Quiet'
-        Assert-Contains $iss 'StatusMsg: "Installing Built-in Compress menu"; Check: IsInteractiveInstall' 'installer interactive install path'
+        Assert-Contains $iss 'StatusMsg: "Installing Built-in Compress menu (Explorer restarts)"; Check: IsInteractiveInstall' 'installer interactive install path'
         Assert-Contains $iss 'Result := WizardSilent();' 'installer silent detection'
     }
 

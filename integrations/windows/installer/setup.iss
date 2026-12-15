@@ -57,47 +57,23 @@ Name: "{autoprograms}\Built-in Compress"; Filename: "{app}\bic-gui.exe"
 
 [Run]
 ; Cleanup previous registration, then trust the signer and install the menu.
-; Trust is gated by consent; install-menu always runs so a declined consent
-; falls back to the legacy registry menu (keeping the product usable).
+; Trust is unconditional: the certificate is pinned by thumbprint and only
+; ever imported into TrustedPeople.
 ; -KeepCertificate: an upgrade must not remove trust the user already granted;
 ; only a real uninstall removes the pinned certificate.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1"" -InstallDir ""{app}"" -PackageName BuiltInCompress -ExpectedSignerFile ""{app}\expected-signer.txt"" -NoExplorerRestart -KeepCertificate"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Removing previous Built-in Compress registration"
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-package-signer.ps1"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting package signing certificate"; Check: TrustConsent
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\trust-package-signer.ps1"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Trusting package signing certificate"
 ; install-menu.ps1 restarts Explorer: open Explorer windows close.
-; A silent install has no consent page and no one to dismiss a dialog, so it
-; runs with -Quiet (fallback explanation goes to the log) instead.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1"" -InstallDir ""{app}"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"" -Quiet"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing Built-in Compress menu"; Check: IsSilentInstall
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1"" -InstallDir ""{app}"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing Built-in Compress menu"; Check: IsInteractiveInstall
+; A silent install has no one to dismiss a dialog, so it runs with -Quiet
+; (fallback explanation goes to the log) instead.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1"" -InstallDir ""{app}"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"" -Quiet"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing Built-in Compress menu (Explorer restarts)"; Check: IsSilentInstall
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\install-menu.ps1"" -InstallDir ""{app}"" -Package ""{app}\BuiltInCompress.msix"" -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Installing Built-in Compress menu (Explorer restarts)"; Check: IsInteractiveInstall
 
 [UninstallRun]
 ; Uninstall reverses package registration, legacy keys, and pinned certificate trust.
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-menu.ps1"" -InstallDir ""{app}"" -PackageName BuiltInCompress -ExpectedSignerFile ""{app}\expected-signer.txt"""; WorkingDir: "{app}"; Flags: runhidden
 
 [Code]
-var
-  TrustPage: TInputOptionWizardPage;
-
-procedure InitializeWizard;
-begin
-  TrustPage := CreateInputOptionPage(wpSelectDir,
-    'Publisher certificate',
-    'Self-signed publisher',
-    'This installer will trust a self-signed certificate for Built-in Compress on this PC.' + #13#10 +
-    'Subject: CN=Ronggo' + #13#10 +
-    'Thumbprint: 834A05506F3367EBA20B3096AD9DA5DB6374CA58' + #13#10 + #13#10 +
-    'Installing also restarts Explorer so the new menu appears; open Explorer windows will close.',
-    False, False);
-  TrustPage.Add('Trust the Built-in Compress signing certificate on this PC');
-  // Pre-checked by product decision: the certificate is pinned by thumbprint
-  // and the user can still clear the box.
-  TrustPage.Values[0] := True;
-end;
-
-function TrustConsent: Boolean;
-begin
-  Result := TrustPage.Values[0];
-end;
-
 function IsSilentInstall: Boolean;
 begin
   Result := WizardSilent();

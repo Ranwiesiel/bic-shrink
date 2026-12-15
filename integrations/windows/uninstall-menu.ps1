@@ -193,7 +193,7 @@ try {
         Write-Output 'uninstall: no-settings-key HKLM:\SOFTWARE\BuiltInCompress'
     }
 } catch {
-    $msg = "uninstall: settings-key-failed: $($_.Exception.Message)"
+    $msg = "uninstall: settings-key-failed ${settingsKey}: $($_.Exception.Message)"
     Write-Output $msg
     $warnings.Add($msg) | Out-Null
 }
