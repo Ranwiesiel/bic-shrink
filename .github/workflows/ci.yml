@@ -8,8 +8,108 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR makes the older run pointless; main runs are
+# never cancelled so every merged commit keeps its own verdict.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Classify the change first. Software changes get the full Windows + Arch
+  # build/test below; site/docs-only changes skip the builds and run only the
+  # lightweight consistency checks. Anything unrecognised, or a diff that
+  # cannot be computed (first push, force push), fails safe to a full build.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      software: ${{ steps.classify.outputs.software }}
+      site: ${{ steps.classify.outputs.site }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: classify
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            range="$BASE_SHA...$HEAD_SHA"
+          elif [ -n "${BEFORE:-}" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+               && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$GITHUB_SHA"
+          else
+            range=""
+          fi
+
+          software=false
+          site=false
+          if [ -z "$range" ]; then
+            echo "No usable diff base; running the full build."
+            software=true
+            site=true
+          else
+            echo "Changed files ($range):"
+            git diff --name-only "$range" | tee /tmp/changed.txt
+            while IFS= read -r file; do
+              case "$file" in
+                crates/*|xtask/*|integrations/*|packaging/*|corpus/*|\
+                Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|\
+                .github/workflows/ci.yml|.github/workflows/release.yml)
+                  software=true ;;
+                docs/index.html|docs/styles.css|docs/app.js|docs/assets/*|\
+                docs/.nojekyll|README.md|CHANGELOG.md|LICENSE|SECURITY.md|\
+                THIRD-PARTY-NOTICES.txt|.github/ISSUE_TEMPLATE/*|\
+                .github/scripts/check_site.py)
+                  site=true ;;
+                docs/*.md|docs/**/*.md)
+                  site=true ;;
+                *)
+                  echo "Unclassified path, failing safe to full build: $file"
+                  software=true
+                  site=true ;;
+              esac
+            done < /tmp/changed.txt
+          fi
+          # A CI/workflow change must prove both paths still work.
+          if grep -qx '.github/workflows/ci.yml' /tmp/changed.txt 2>/dev/null; then
+            software=true
+            site=true
+          fi
+          echo "software=$software site=$site"
+          echo "software=$software" >> "$GITHUB_OUTPUT"
+          echo "site=$site" >> "$GITHUB_OUTPUT"
+
+  # Landing page / documentation consistency: broken links or anchors,
+  # missing assets, licence placeholders, version drift, JS syntax.
+  check-site:
+    needs: changes
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Site and docs consistency
+        shell: bash
+        run: python3 .github/scripts/check_site.py
+
+      - name: Landing page JS syntax
+        shell: bash
+        run: node --check docs/app.js
+
   verify-windows:
+    needs: changes
+    if: needs.changes.outputs.software == 'true'
     runs-on: windows-latest
     steps:
       # corpus/long/... is a deliberately deep fixture (314 chars relative), so
@@ -112,6 +212,8 @@ jobs:
           }
 
   verify-arch:
+    needs: changes
+    if: needs.changes.outputs.software == 'true'
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
@@ -166,3 +268,24 @@ jobs:
       - name: Validate AppStream metadata
         shell: bash
         run: appstreamcli validate --no-net packaging/arch/io.github.ranwiesiel.BuiltInCompress.metainfo.xml
+  # One stable status check for branch protection: green when every job that
+  # ran passed, whether the heavy builds ran or were legitimately skipped.
+  ci-ok:
+    needs: [changes, check-site, verify-windows, verify-arch]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all applicable jobs to pass
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success|skipped) ;;
+              *) echo "::error::A required CI job ended with: $result"; exit 1 ;;
+            esac
+          done
