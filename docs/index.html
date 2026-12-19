@@ -59,10 +59,10 @@
       </a>
 
       <nav class="nav-links" id="nav-links" aria-label="Main navigation">
-        <a href="#demo">Try it</a>
+        <a href="#screenshots">Screenshots</a>
         <a href="#features">Features</a>
+        <a href="#demo">Try it</a>
         <a href="#how">How it works</a>
-        <a href="#interfaces">Interfaces</a>
         <a href="#install">Install</a>
       </nav>
 
@@ -166,12 +166,85 @@
       </div>
     </div>
 
+    <!-- REAL PRODUCT -->
+    <section class="section" id="screenshots">
+      <div class="shell">
+        <div class="section-head reveal">
+          <p class="eyebrow"><span class="dot"></span> 01 / The real thing</p>
+          <h2>Not a mockup.<br>This is the app.</h2>
+          <p class="section-lede">The Windows right-click menu and the Custom window, exactly as they ship in v1.0.0.</p>
+        </div>
+        <div class="shot-grid reveal" style="--delay:.08s">
+          <figure class="shot-card">
+            <img src="assets/right_click.png" alt="Windows 11 right-click menu with the Built-in Compress submenu: To 500 KB, To 1 MB, To 2 MB, Custom" loading="lazy" width="1231" height="1346">
+            <figcaption>Right-click → <strong>Built-in Compress</strong> → pick a target.</figcaption>
+          </figure>
+          <figure class="shot-card">
+            <img src="assets/GUI_Windows.png" alt="Built-in Compress Custom window showing target size, document/photo policy, and the Compress button" loading="lazy" width="739" height="588">
+            <figcaption>The Custom window: any target size, document/photo policy.</figcaption>
+            <video controls preload="none" poster="assets/demo-poster.webp" width="1280" height="720">
+              <source src="assets/bic-shrink-demo.mp4" type="video/mp4">
+            </video>
+            <figcaption>64-second demo: a 346 KB JPG compressed to 93.6 KB.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURES -->
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-head reveal">
+          <p class="eyebrow"><span class="dot"></span> 02 / Highlights</p>
+          <h2>Opinionated about the<br>parts that matter.</h2>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card reveal" style="--delay:.02s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-sliders"/></svg></div>
+            <h3>Target first, quality second</h3>
+            <p>You name the ceiling. The engine searches for the highest quality that fits, with a small safety headroom, then stops.</p>
+            <span class="feature-index">01</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.07s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-file"/></svg></div>
+            <h3>PDFs stay PDFs</h3>
+            <p>Pages and selectable text survive the trip. Nothing is rasterised into a different format behind your back.</p>
+            <span class="feature-index">02</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.12s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-shield"/></svg></div>
+            <h3>Offline is a property,<br>not a promise</h3>
+            <p>No account, no telemetry, no network code in the shipped product. The core engine is checked against <code>wasm32</code> as a purity gate.</p>
+            <span class="feature-index">03</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.17s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-image"/></svg></div>
+            <h3>Document or photo?</h3>
+            <p>Content is auto-detected and tuned accordingly, with a manual <code>--policy document</code> override when you know better.</p>
+            <span class="feature-index">04</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.22s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-check"/></svg></div>
+            <h3>Truthful failures</h3>
+            <p>Unreachable target? You get the closest achievable size and a distinct exit code. One bad file never fails the batch.</p>
+            <span class="feature-index">05</span>
+          </article>
+          <article class="feature-card reveal" style="--delay:.27s">
+            <div class="feature-icon"><svg class="icon"><use href="#i-lock"/></svg></div>
+            <h3>Pre-flight warnings</h3>
+            <p>Encrypted PDFs are a hard stop. Signed PDFs and animated WebP files ask first. Originals are never overwritten.</p>
+            <span class="feature-index">06</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
     <!-- LIVE DEMO -->
     <section class="section demo-section" id="demo">
       <div class="shell">
         <div class="section-head reveal">
-          <p class="eyebrow"><span class="dot"></span> 01 / Live demo</p>
-          <h2>See the size search<br>work on a real file.</h2>
+          <p class="eyebrow"><span class="dot"></span> 03 / Try the idea</p>
+          <h2>Try the idea<br>in your browser.</h2>
           <p class="section-lede">This is the same idea as the CLI — find the highest quality that fits, then stop. It runs entirely in your browser: your image is decoded, encoded and discarded on this tab. Nothing is uploaded. It is a browser demo, not the shipped Rust engine: PNG input is converted to WebP here, metadata is stripped, and animated WebP is refused instead of flattened.</p>
         </div>
 
@@ -254,79 +327,6 @@
       </div>
     </section>
 
-
-    <!-- REAL PRODUCT -->
-    <section class="section" id="screenshots">
-      <div class="shell">
-        <div class="section-head reveal">
-          <p class="eyebrow"><span class="dot"></span> 02 / The real thing</p>
-          <h2>Not a mockup.<br>This is the app.</h2>
-          <p class="section-lede">The Windows right-click menu and the Custom window, exactly as they ship in v1.0.0.</p>
-        </div>
-        <div class="shot-grid reveal" style="--delay:.08s">
-          <figure class="shot-card">
-            <img src="assets/right_click.png" alt="Windows 11 right-click menu with the Built-in Compress submenu: To 500 KB, To 1 MB, To 2 MB, Custom" loading="lazy" width="1231" height="1346">
-            <figcaption>Right-click → <strong>Built-in Compress</strong> → pick a target.</figcaption>
-          </figure>
-          <figure class="shot-card">
-            <img src="assets/GUI_Windows.png" alt="Built-in Compress Custom window showing target size, document/photo policy, and the Compress button" loading="lazy" width="739" height="588">
-            <figcaption>The Custom window: any target size, document/photo policy.</figcaption>
-            <video controls preload="none" poster="assets/demo-poster.webp" width="1280" height="720">
-              <source src="assets/bic-shrink-demo.mp4" type="video/mp4">
-            </video>
-            <figcaption>64-second demo: a 346 KB JPG compressed to 93.6 KB.</figcaption>
-          </figure>
-        </div>
-      </div>
-    </section>
-
-    <!-- FEATURES -->
-    <section class="section" id="features">
-      <div class="shell">
-        <div class="section-head reveal">
-          <p class="eyebrow"><span class="dot"></span> 03 / Highlights</p>
-          <h2>Opinionated about the<br>parts that matter.</h2>
-        </div>
-        <div class="feature-grid">
-          <article class="feature-card reveal" style="--delay:.02s">
-            <div class="feature-icon"><svg class="icon"><use href="#i-sliders"/></svg></div>
-            <h3>Target first, quality second</h3>
-            <p>You name the ceiling. The engine searches for the highest quality that fits, with a small safety headroom, then stops.</p>
-            <span class="feature-index">01</span>
-          </article>
-          <article class="feature-card reveal" style="--delay:.07s">
-            <div class="feature-icon"><svg class="icon"><use href="#i-file"/></svg></div>
-            <h3>PDFs stay PDFs</h3>
-            <p>Pages and selectable text survive the trip. Nothing is rasterised into a different format behind your back.</p>
-            <span class="feature-index">02</span>
-          </article>
-          <article class="feature-card reveal" style="--delay:.12s">
-            <div class="feature-icon"><svg class="icon"><use href="#i-shield"/></svg></div>
-            <h3>Offline is a property,<br>not a promise</h3>
-            <p>No account, no telemetry, no network code in the shipped product. The core engine is checked against <code>wasm32</code> as a purity gate.</p>
-            <span class="feature-index">03</span>
-          </article>
-          <article class="feature-card reveal" style="--delay:.17s">
-            <div class="feature-icon"><svg class="icon"><use href="#i-image"/></svg></div>
-            <h3>Document or photo?</h3>
-            <p>Content is auto-detected and tuned accordingly, with a manual <code>--policy document</code> override when you know better.</p>
-            <span class="feature-index">04</span>
-          </article>
-          <article class="feature-card reveal" style="--delay:.22s">
-            <div class="feature-icon"><svg class="icon"><use href="#i-check"/></svg></div>
-            <h3>Truthful failures</h3>
-            <p>Unreachable target? You get the closest achievable size and a distinct exit code. One bad file never fails the batch.</p>
-            <span class="feature-index">05</span>
-          </article>
-          <article class="feature-card reveal" style="--delay:.27s">
-            <div class="feature-icon"><svg class="icon"><use href="#i-lock"/></svg></div>
-            <h3>Pre-flight warnings</h3>
-            <p>Encrypted PDFs are a hard stop. Signed PDFs and animated WebP files ask first. Originals are never overwritten.</p>
-            <span class="feature-index">06</span>
-          </article>
-        </div>
-      </div>
-    </section>
 
     <!-- HOW IT WORKS -->
     <section class="section how-section" id="how">
