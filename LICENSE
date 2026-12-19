@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) <year> <copyright holders>
+Copyright (c) 2026 Ronggo Widjoyo
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
 associated documentation files (the "Software"), to deal in the Software without restriction, including
@@ -17,7 +17,3 @@ EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Binary distributions also include third-party components under their own
-licences, most notably Slint (GPL-3.0-only or Slint's commercial licences) and
-the embedded Noto Sans font (SIL Open Font License 1.1). See
-THIRD-PARTY-NOTICES.txt for the full dependency list and licensing notes.

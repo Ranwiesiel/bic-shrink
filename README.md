@@ -1,19 +1,26 @@
 <div align="center">
 
-# bic-shrink
+# Built-in Compress (bic-shrink)
 
-**Built-in Compress** — offline PDF and image compression, right in your file manager.
+**Offline PDF and image compression, right in your file manager.**
+
+Right-click a file, choose **500 KB**, **1 MB**, **2 MB**, or a custom target, and get a smaller copy beside the original — without uploading anything.
+
+**[Download for Windows](https://github.com/Ranwiesiel/bic-shrink/releases/latest)** · **[Website & live image demo](https://ranwiesiel.github.io/bic-shrink/)** · **[Arch Linux install](#arch-linux)** · **[Changelog](CHANGELOG.md)**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
 [![Windows 11](https://img.shields.io/badge/Windows-11_x64-0078D4?style=flat-square)](#requirements)
 [![Linux](https://img.shields.io/badge/Linux-Arch-FF9E1B?style=flat-square)](#requirements)
 [![Offline](https://img.shields.io/badge/network-none-0b7f73?style=flat-square)](#highlights)
+[![CI](https://github.com/Ranwiesiel/bic-shrink/actions/workflows/ci.yml/badge.svg)](https://github.com/Ranwiesiel/bic-shrink/actions/workflows/ci.yml)
 
 <br>
 
 <img src="docs/assets/demo-preview.gif" alt="Animated preview: right-click, choose a target size, and compress a JPG" width="640">
 
 </div>
+
+Built for upload limits, email attachments, scanned documents, and application portals that reject a file for being a few hundred kilobytes too large. Supported inputs are **PDF, JPEG, PNG, and WebP**.
 
 Everything happens on your machine. There is no account, no upload, and no network
 code in the shipped product. It searches for the highest quality that fits the target,
@@ -59,7 +66,7 @@ round-trip is involved.
 
 ### Windows
 
-1. Download `BuiltInCompress-setup-1.0.0.exe` from the release assets and run it as administrator.
+1. Download `BuiltInCompress-setup-<version>.exe` from the [latest release](https://github.com/Ranwiesiel/bic-shrink/releases/latest) and run it as administrator. The same release includes `SHA256SUMS` if you want to verify the download first.
 2. Windows SmartScreen may warn because the installer is signed with a self-signed certificate. Choose **More info → Run anyway** only if you obtained the installer from this project's release.
 3. The installer trusts the pinned publisher certificate automatically (no prompt); its thumbprint is `834A05506F3367EBA20B3096AD9DA5DB6374CA58`.
 4. The installer imports that pinned certificate into `LocalMachine\TrustedPeople` (and nowhere else), registers the signed sparse package for the installing account, and restarts Explorer once so the top-level menu appears. Open File Explorer windows close during that restart.
@@ -248,4 +255,4 @@ integration, and the Arch packaging layout.
 
 ## Licence
 
-MIT. See `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+The project code is MIT-licensed. See `LICENSE`. Binary distributions also include third-party components under their own licences, most notably Slint (GPL-3.0-only or Slint's commercial licences) and the embedded Noto Sans font (SIL Open Font License 1.1); see `THIRD-PARTY-NOTICES.txt`.
