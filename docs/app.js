@@ -71,7 +71,7 @@
   const heroStatus = $('#hero-status');
   const fmtSize = b => b >= 1048576
     ? (b / 1048576).toFixed(1) + ' MB'
-    : Math.round(b / 1000) + ' KB';
+    : Math.round(b / 1024) + ' KB';
 
   function setHeroFrame(p) {
     const eased = p < .82 ? 1 - Math.pow(1 - p / .82, 2) : 1;
