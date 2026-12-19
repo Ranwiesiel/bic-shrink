@@ -5,6 +5,7 @@
 
 /* ---------- Tokens ---------- */
 :root {
+  color-scheme: dark;
   --bg: #080b10;
   --bg-soft: #0c1118;
   --panel: rgba(255, 255, 255, 0.035);
@@ -29,6 +30,7 @@
 }
 
 html[data-theme="light"] {
+  color-scheme: light;
   --bg: #f5f7f2;
   --bg-soft: #ecefe8;
   --panel: rgba(16, 24, 12, 0.035);
@@ -64,6 +66,7 @@ body {
 }
 img { max-width: 100%; display: block; }
 button, input, select { font: inherit; }
+select option { background: var(--bg-soft); color: var(--text); }
 button { cursor: pointer; }
 a { color: inherit; text-decoration: none; }
 code { font-family: var(--mono); font-size: .88em; color: var(--accent); }
